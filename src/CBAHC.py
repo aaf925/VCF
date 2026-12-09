@@ -160,6 +160,40 @@ def _read_header(f):
     nbits = int(np.frombuffer(f.read(8), dtype=np.uint64)[0])
     return shape, order, nbits
 
+PAD = 256
+
+def _causal_offsets(order):
+    if order <= 0:
+        return ()
+    base = [(0, -1), (-1, 0), (-1, -1), (-1, -2)]
+    if order <= len(base):
+        return tuple(base[:order])
+    offsets = list(base)
+    seen = set(base)
+    dist = 1
+    while len(offsets) < order:
+        for dx in range(-dist, dist + 1):
+            off = (-dist, dx)
+            if off not in seen:
+                seen.add(off)
+                offsets.append(off)
+                if len(offsets) >= order:
+                    break
+        dist += 1
+    return tuple(offsets)
+
+def _context_from_buffer(buf, r, c, offsets):
+    height, width = buf.shape
+    values = []
+    for dy, dx in offsets:
+        rr = r + dy
+        cc = c + dx
+        if 0 <= rr < height and 0 <= cc < width:
+            values.append(int(buf[rr, cc]))
+        else:
+            values.append(PAD)
+    return tuple(values)
+
 class CoDec(EIC.CoDec):
 
     def __init__(self, args):
@@ -179,33 +213,39 @@ class CoDec(EIC.CoDec):
         # Aplanar imagen a bytes (el alfabeto es de 8 bits)
         if img.size and (np.min(img) < 0 or np.max(img) > 255):
             raise ValueError(f"CBAHC only codes 8-bit symbols (range [0, 255]), but the input has range [{np.min(img)}, {np.max(img)}]")
-        flattened = img.flatten().astype(np.uint8).tolist()
 
         # Creamos el modelo adaptativo
         model = _ContextModel(order=self.order, alphabet_size=256)
-        ctx_list = model.ctx_init()  # Inicializamos el contexto
 
         out_bits = bitarray(endian="big")  # Aquí guardamos todos los bits codificados
+        offsets = _causal_offsets(self.order)
 
-        # Codificar cada píxel
-        for s in flattened:
-            # Contexto = últimos N símbolos
-            ctx = tuple(ctx_list) if self.order > 0 else tuple()
-
-            # Obtenemos las frecuencias actuales para este contexto
-            freqs = model.freqs(ctx)
-            tree = _build_huffman_tree_from_freq(freqs)
-            codebook = _build_codebook(tree)
-
-            # Añadimos el código del símbolo al bitstream
-            out_bits.extend(codebook[int(s)])
-
-            # Actualizar frecuencias y deslizar contexto
-            model.update(ctx, int(s))
-
-            if self.order > 0:
-                ctx_list.pop(0)
-                ctx_list.append(int(s))
+        if img.ndim == 2:
+            height, width = img.shape
+            for r in range(height):
+                for c in range(width):
+                    s = int(img[r, c])
+                    ctx = _context_from_buffer(img, r, c, offsets) if self.order > 0 else tuple()
+                    freqs = model.freqs(ctx)
+                    tree = _build_huffman_tree_from_freq(freqs)
+                    codebook = _build_codebook(tree)
+                    out_bits.extend(codebook[s])
+                    model.update(ctx, s)
+            n_symbols = height * width
+        else:
+            flattened = img.flatten().astype(np.uint8).tolist()
+            ctx_list = model.ctx_init()
+            for s in flattened:
+                ctx = tuple(ctx_list) if self.order > 0 else tuple()
+                freqs = model.freqs(ctx)
+                tree = _build_huffman_tree_from_freq(freqs)
+                codebook = _build_codebook(tree)
+                out_bits.extend(codebook[int(s)])
+                model.update(ctx, int(s))
+                if self.order > 0:
+                    ctx_list.pop(0)
+                    ctx_list.append(int(s))
+            n_symbols = len(flattened)
 
         # Code-stream: <cabecera> <bits>, con cabecera = número de
         # dimensiones (uint32), dimensiones (uint32), orden (uint32) y
@@ -215,7 +255,7 @@ class CoDec(EIC.CoDec):
         # subbandas (2D-DWT) y frames (III) compartían el mismo fichero.
         compressed_img.write(_header(img.shape, self.order, len(out_bits)))
         compressed_img.write(out_bits.tobytes())
-        logging.info(f"Encoded {len(flattened)} symbols in {len(out_bits)} bits")
+        logging.info(f"Encoded {n_symbols} symbols in {len(out_bits)} bits")
 
         return compressed_img
 
@@ -240,32 +280,34 @@ class CoDec(EIC.CoDec):
 
         # Creamos el mismo modelo que en la codificación
         model = _ContextModel(order=order, alphabet_size=256)
-        ctx_list = model.ctx_init()
-
-        decoded = []
         idx = 0
 
-        # Decodificar símbolo por símbolo (mismo proceso que encoder)
-        for _ in range(total_symbols):
-
-            ctx = tuple(ctx_list) if order > 0 else tuple()
-
-            # Reconstruimos el árbol con las mismas frecuencias
-            freqs = model.freqs(ctx)
-            tree = _build_huffman_tree_from_freq(freqs)
-
-            sym, idx = _decode_one_symbol(bits, idx, tree)
-            decoded.append(sym)
-
-            # Actualizamos el modelo igual que hizo el codificador
-            model.update(ctx, sym)
-
-            if order > 0:
-                ctx_list.pop(0)
-                ctx_list.append(sym)
-
-        # Reconstruimos la imagen con las dimensiones originales
-        img = np.array(decoded, dtype=np.uint8).reshape(shape)
+        if len(shape) == 2:
+            offsets = _causal_offsets(order)
+            height, width = shape
+            img = np.empty((height, width), dtype=np.uint8)
+            for r in range(height):
+                for c in range(width):
+                    ctx = _context_from_buffer(img, r, c, offsets) if order > 0 else tuple()
+                    freqs = model.freqs(ctx)
+                    tree = _build_huffman_tree_from_freq(freqs)
+                    sym, idx = _decode_one_symbol(bits, idx, tree)
+                    img[r, c] = sym
+                    model.update(ctx, sym)
+        else:
+            ctx_list = model.ctx_init()
+            decoded = []
+            for _ in range(total_symbols):
+                ctx = tuple(ctx_list) if order > 0 else tuple()
+                freqs = model.freqs(ctx)
+                tree = _build_huffman_tree_from_freq(freqs)
+                sym, idx = _decode_one_symbol(bits, idx, tree)
+                decoded.append(sym)
+                model.update(ctx, sym)
+                if order > 0:
+                    ctx_list.pop(0)
+                    ctx_list.append(sym)
+            img = np.array(decoded, dtype=np.uint8).reshape(shape)
         return img
 
     def decompress(self, compressed_img, fn="/tmp/encoded"):

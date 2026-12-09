@@ -18,6 +18,40 @@ for _p in (parser.parser_encode, parser.parser_decode):
     if "--order" not in _p._option_string_actions:
         _p.add_argument("--order", type=int, help=f"Context order (default: {default_order})", default=default_order)
 
+PAD = 256
+
+def _causal_offsets(order):
+    if order <= 0:
+        return ()
+    base = [(0, -1), (-1, 0), (-1, -1), (-1, -2)]
+    if order <= len(base):
+        return tuple(base[:order])
+    offsets = list(base)
+    seen = set(base)
+    dist = 1
+    while len(offsets) < order:
+        for dx in range(-dist, dist + 1):
+            off = (-dist, dx)
+            if off not in seen:
+                seen.add(off)
+                offsets.append(off)
+                if len(offsets) >= order:
+                    break
+        dist += 1
+    return tuple(offsets)
+
+def _context_from_buffer(buf, r, c, offsets):
+    height, width = buf.shape
+    values = []
+    for dy, dx in offsets:
+        rr = r + dy
+        cc = c + dx
+        if 0 <= rr < height and 0 <= cc < width:
+            values.append(int(buf[rr, cc]))
+        else:
+            values.append(PAD)
+    return tuple(values)
+
 class AdaptiveModel:
     def __init__(self, num_symbols=256, max_freq=16384):
         self.num_symbols = num_symbols
@@ -94,7 +128,7 @@ class CoDec(EIC.CoDec):
         compressed_img.write(shape.tobytes())
 
         logging.info(f"Encoding [Order {self.ORDER}] {len(flat_img)} symbols ...")
-        bit_stream = self._encode(flat_img)
+        bit_stream = self._encode(img, tuple(int(x) for x in shape))
         
         compressed_img.write(bit_stream.tobytes())
         logging.info(f"Compressed size: {len(bit_stream)} bits")
@@ -118,44 +152,69 @@ class CoDec(EIC.CoDec):
         bit_stream.frombytes(buffer.read())
 
         logging.info(f"Decoding [Order {self.ORDER}] {num_symbols} symbols ...")
-        decoded_data = self._decode(bit_stream, num_symbols)
+        decoded_data = self._decode(bit_stream, shape)
 
         return np.array(decoded_data).reshape(shape).astype(np.uint8)
 
-    def _encode(self, data):
+    def _encode(self, img, shape):
         encoder = Arithmetic_Encoding()
         output = bitarray(endian='big')
         ctx_manager = ContextManager(order=self.ORDER)
-        # Inicializamos con ceros 
-        history = deque([0] * self.ORDER, maxlen=self.ORDER if self.ORDER > 0 else 1)
-        for i, symbol in enumerate(data):
-            if i % 50000 == 0: logging.debug(f"Encoded {i}/{len(data)} symbols")
-            ctx_key = tuple(history) if self.ORDER > 0 else ()
-            model = ctx_manager.get_model(ctx_key)
-            encoder.encode_symbol(symbol, model, output)
-            # 3. Actualizar modelo y mover la historia
-            model.update(symbol)
-            if self.ORDER > 0:
-                history.append(symbol) 
+        if len(shape) == 2:
+            offset_list = _causal_offsets(self.ORDER)
+            height, width = shape
+            for r in range(height):
+                for c in range(width):
+                    symbol = int(img[r, c])
+                    ctx_key = _context_from_buffer(img, r, c, offset_list) if self.ORDER > 0 else ()
+                    model = ctx_manager.get_model(ctx_key)
+                    encoder.encode_symbol(symbol, model, output)
+                    model.update(symbol)
+        else:
+            data = img.flatten().astype(np.int32)
+            history = deque([0] * self.ORDER, maxlen=self.ORDER if self.ORDER > 0 else 1)
+            for i, symbol in enumerate(data):
+                if i % 50000 == 0: logging.debug(f"Encoded {i}/{len(data)} symbols")
+                ctx_key = tuple(history) if self.ORDER > 0 else ()
+                model = ctx_manager.get_model(ctx_key)
+                encoder.encode_symbol(symbol, model, output)
+                model.update(symbol)
+                if self.ORDER > 0:
+                    history.append(symbol)
         encoder.flush(output)
         return output
 
-    def _decode(self, bits, num_symbols):
+    def _decode(self, bits, shape):
         decoder = Arithmetic_Decoding()
         decoder.start(bits)
+        num_symbols = int(np.prod(shape))
         decoded = bytearray(num_symbols)
         ctx_manager = ContextManager(order=self.ORDER)
-        # Historial idéntico al encoder
-        history = deque([0] * self.ORDER, maxlen=self.ORDER if self.ORDER > 0 else 1)
-        for i in range(num_symbols):
-            if i % 10000 == 0: logging.debug(f"Decoded {i}/{num_symbols} symbols")
-            ctx_key = tuple(history) if self.ORDER > 0 else ()
-            model = ctx_manager.get_model(ctx_key)
-            symbol = decoder.decode_symbol(model)
-            decoded[i] = symbol
-            model.update(symbol)
-            if self.ORDER > 0:
-                history.append(symbol)
+        if len(shape) == 2:
+            offset_list = _causal_offsets(self.ORDER)
+            height, width = shape
+            buf = np.empty((height, width), dtype=np.uint8)
+            i = 0
+            for r in range(height):
+                for c in range(width):
+                    ctx_key = _context_from_buffer(buf, r, c, offset_list) if self.ORDER > 0 else ()
+                    model = ctx_manager.get_model(ctx_key)
+                    symbol = decoder.decode_symbol(model)
+                    buf[r, c] = symbol
+                    model.update(symbol)
+                    decoded[i] = symbol
+                    i += 1
+        else:
+            history = deque([0] * self.ORDER, maxlen=self.ORDER if self.ORDER > 0 else 1)
+            for i in range(num_symbols):
+                if i % 10000 == 0: logging.debug(f"Decoded {i}/{num_symbols} symbols")
+                ctx_key = tuple(history) if self.ORDER > 0 else ()
+                model = ctx_manager.get_model(ctx_key)
+                symbol = decoder.decode_symbol(model)
+                decoded[i] = symbol
+                model.update(symbol)
+                if self.ORDER > 0:
+                    history.append(symbol)
         return decoded
 
     def compress(self, img, fn="/tmp/encoded"):

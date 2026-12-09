@@ -1,0 +1,52 @@
+# Informes de Sistemas Multimedia
+
+Documentación de las sesiones del curso sobre VCF. Cada informe recoge:
+
+- Qué se ha estudiado (teoría).
+- Qué se ha ejecutado (comandos reales).
+- Resultados medidos (bits/píxel, RMSE, tiempos).
+- Observaciones e incidencias.
+
+## Índice
+
+| Sesión | Tema | Informe |
+|---|---|---|
+| 0 | Working Environment | [00_entorno.md](00_entorno.md) |
+| 1 | Entropy Coding | [01_entropy_coding.md](01_entropy_coding.md) |
+| 2 | Quantization | [02_quantization.md](02_quantization.md) |
+| 3 | Color Transforms | pendiente |
+| 4 | Spatial Transforms | pendiente |
+| 5 | Temporal Transforms | pendiente |
+| 6 | Code-stream Scalability | pendiente |
+| 7 | Perceptual Coding | pendiente |
+| 8 | Standards | pendiente |
+
+## Entorno de medida
+
+- Windows 11, Git Bash.
+- Python 3.12.3.
+- Entorno virtual: `C:\Users\aavil\envs\VCF`.
+- Repositorio: `C:\Users\aavil\Repositorios\VCF` (fork `aaf925/VCF`).
+- En Windows, `/tmp` se resuelve como `C:\tmp`.
+- Fecha de las medidas: 2026-12-09.
+
+## Comandos base
+
+```bash
+source /c/Users/aavil/envs/VCF/Scripts/activate
+cd /c/Users/aavil/Repositorios/VCF/src
+```
+
+Las imágenes de ejemplo se descargan a `C:\tmp\original.png`:
+
+```bash
+curl -sS -o /c/tmp/original.png https://www.hpca.ual.es/~vruiz/images/vacas.png
+curl -sS -o /c/tmp/original.png https://www.hpca.ual.es/~vruiz/images/pajarillo_512x512.png
+```
+
+Las métricas se obtienen con `RDE.py` (rate/distortion):
+
+```bash
+python RDE.py                      # un único fichero /tmp/encoded*
+python RDE.py -c /tmp/encoded.tif  # cuando hay varios encoded*
+```

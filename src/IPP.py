@@ -48,6 +48,7 @@ parser.parser_encode.add_argument("--skip_threshold", type=float, help="Skip a P
 parser.parser_encode.add_argument("--rdo_qss", action="store_true", help="Choose the QSS of each P-frame minimizing J = R + D with the actual code-stream size (default: disabled)", default=False)
 parser.parser_encode.add_argument("--block_rdo", action="store_true", help="Code P-frames block by block (I/P/skip) with independent entropy coding and actual bits (default: disabled)", default=False)
 parser.parser_encode.add_argument("--ibp", action="store_true", help="Use an IBP... GOP structure with bidirectional B-frames (default: disabled)", default=False)
+parser.parser_encode.add_argument("--mctf", action="store_true", help="Use motion-compensated temporal filtering (MCTF) with Haar lifting (default: disabled)", default=False)
 parser.parser_encode.add_argument("--enc_recon", type=str, help="Optional prefix to save the reconstructed frames of the encoder (validation)", default=None)
 
 parser.parser_decode.add_argument("-T", "--transform", type=str,
@@ -59,6 +60,7 @@ parser.parser_decode.add_argument("-M", "--block_size", type=parser.int_or_str, 
 parser.parser_decode.add_argument("-S", "--search_range", type=parser.int_or_str, help="Motion search range (default: 8)", default=8)
 parser.parser_decode.add_argument("--mv_precision", type=int, choices=(1, 2), help="MV precision: 1 = integer, 2 = half-pixel (default: 2)", default=2)
 parser.parser_decode.add_argument("--ibp", action="store_true", help="The code-stream uses an IBP... GOP structure (default: disabled)", default=False)
+parser.parser_decode.add_argument("--mctf", action="store_true", help="The code-stream uses MCTF (default: disabled)", default=False)
 
 args = parser.parser.parse_known_args()[0]
 
@@ -90,7 +92,7 @@ remove_frame_files = EVC.remove_frame_files
 read_manifest = EVC.read_manifest
 write_manifest = EVC.write_manifest
 
-MANIFEST_REQUIRED_KEYS = ("N_frames", "height", "width", "transform", "file_extension", "GOP_size", "QSS", "mv_precision", "block_rdo", "ibp")
+MANIFEST_REQUIRED_KEYS = ("N_frames", "height", "width", "transform", "file_extension", "GOP_size", "QSS", "mv_precision", "block_rdo", "ibp", "mctf")
 
 class CoDec(EVC.CoDec):
 
@@ -114,8 +116,9 @@ class CoDec(EVC.CoDec):
         self.rdo_qss = bool(getattr(args, "rdo_qss", False))
         self.block_rdo = bool(getattr(args, "block_rdo", False))
         self.ibp = bool(getattr(args, "ibp", False))
-        if self.block_rdo and self.ibp:
-            raise IPP_Error("--block_rdo and --ibp cannot be used together")
+        self.mctf = bool(getattr(args, "mctf", False))
+        if sum((self.block_rdo, self.ibp, self.mctf)) > 1:
+            raise IPP_Error("--block_rdo, --ibp and --mctf are mutually exclusive")
         self.base_QSS = max(1, int(round(float(getattr(args, "QSS", 32)))))
         self.adapt_qss = getattr(args, "quantizer", "deadzone") == "deadzone"
         self.rdo_qss = self.rdo_qss and self.adapt_qss
@@ -507,6 +510,7 @@ class CoDec(EVC.CoDec):
             "mv_precision": self.mv_precision,
             "block_rdo": 0,
             "ibp": 1,
+            "mctf": 0,
             "original": in_prefix,
             "total_output_bytes": self.total_output_size,
             "BPP": BPP,
@@ -582,7 +586,207 @@ class CoDec(EVC.CoDec):
         logging.info(f"Decoded {N} frames ({width}x{height})")
         return self.total_output_size
 
+    def _encode_image(self, img, encoded_fn, qss, tmpdir, tag):
+        img8 = np.clip(img, 0, 255).astype(np.uint8)
+        in_fn = os.path.join(tmpdir, f"img_{tag}.png")
+        iio.imwrite(in_fn, img8)
+        self._set_qss(qss)
+        self.transform_codec.encode_fn(in_fn, encoded_fn)
+        out_fn = os.path.join(tmpdir, f"imgdec_{tag}.png")
+        self.transform_codec.decode_fn(encoded_fn, out_fn)
+        return iio.imread(out_fn)
+
+    def _encode_signed_residual(self, values, encoded_fn, qss, tmpdir, tag):
+        res8 = np.clip(values + 128, 0, 255).astype(np.uint8)
+        in_fn = os.path.join(tmpdir, f"res_{tag}.png")
+        iio.imwrite(in_fn, res8)
+        self._set_qss(qss)
+        self.transform_codec.encode_fn(in_fn, encoded_fn)
+        out_fn = os.path.join(tmpdir, f"resdec_{tag}.png")
+        self.transform_codec.decode_fn(encoded_fn, out_fn)
+        rec = iio.imread(out_fn).astype(np.float64)
+        if rec.ndim == 2:
+            rec = rec[:, :, np.newaxis]
+        return rec - 128.0
+
+    def _decode_signed_residual(self, encoded_fn, qss, tmpdir, tag):
+        self._set_qss(qss)
+        out_fn = os.path.join(tmpdir, f"resdec_{tag}.png")
+        self.transform_codec.decode_fn(encoded_fn, out_fn)
+        rec = iio.imread(out_fn).astype(np.float64)
+        if rec.ndim == 2:
+            rec = rec[:, :, np.newaxis]
+        return rec - 128.0
+
+    def _decode_image(self, encoded_fn, qss, tmpdir, tag):
+        self._set_qss(qss)
+        out_fn = os.path.join(tmpdir, f"imgdec_{tag}.png")
+        self.transform_codec.decode_fn(encoded_fn, out_fn)
+        return iio.imread(out_fn)
+
+    def _encode_mctf(self):
+        in_prefix = EVC.sequence_prefix(self.args.original)
+        N = self.args.number_of_frames
+        if N is not None and (not isinstance(N, int) or N <= 0):
+            raise IPP_Error(f"The number of frames (-N) must be a positive integer (current value: {N})")
+        out_dir = os.path.dirname(self.encoded_prefix) or "."
+        if not os.path.isdir(out_dir):
+            raise IPP_Error(f"Output directory {out_dir} does not exist")
+        indexes = EVC.list_sequence_images(in_prefix)
+        if not indexes:
+            raise IPP_Error(f"No input images {frame_name(in_prefix, 0)}.png, ... found")
+        N_available = next((i for i, j in enumerate(indexes) if i != j), len(indexes))
+        if N is None:
+            N = N_available
+        elif N > N_available:
+            logging.warning(f"The input sequence has only {N_available} images (requested {N})")
+            N = N_available
+        remove_frame_files(self.encoded_prefix)
+        if os.path.exists(self.manifest_fn):
+            os.remove(self.manifest_fn)
+        tmpdir = tempfile.mkdtemp(prefix="ipp_mctf_")
+        width = height = None
+        try:
+            for a in range(0, N, 2):
+                original_a_fn = frame_name(in_prefix, a) + ".png"
+                shape = iio.imread(original_a_fn).shape
+                if width is None:
+                    height, width = shape[:2]
+                self.total_input_size += os.path.getsize(original_a_fn)
+                enc_a = frame_name(self.encoded_prefix, a)
+                if a + 1 >= N:
+                    self._set_qss(self.base_QSS)
+                    self.transform_codec.encode_fn(original_a_fn, enc_a)
+                    tmp_recon = os.path.join(tmpdir, f"recon_{a:04d}.png")
+                    self.transform_codec.decode_fn(enc_a, tmp_recon)
+                    recon_a = iio.imread(tmp_recon)
+                    if self.enc_recon is not None:
+                        iio.imwrite(frame_name(self.enc_recon, a) + ".png", recon_a)
+                    continue
+                b = a + 1
+                original_b_fn = frame_name(in_prefix, b) + ".png"
+                A = iio.imread(original_a_fn)
+                B = iio.imread(original_b_fn)
+                if A.ndim == 2:
+                    A = A[:, :, np.newaxis]
+                if B.ndim == 2:
+                    B = B[:, :, np.newaxis]
+                A_p = self._pad_to_blocks(A, self.block_size)
+                B_p = self._pad_to_blocks(B, self.block_size)
+                mvs_ab = self._motion_estimate(B_p, A_p, self.block_size, self.search_range, self.mv_precision)
+                pred_ab = self._motion_compensate(A_p, mvs_ab, self.block_size, self.mv_precision)[:height, :width]
+                H = B.astype(np.float64) - pred_ab.astype(np.float64)
+                enc_b = frame_name(self.encoded_prefix, b)
+                qss_h = self.base_QSS
+                H_rec = self._encode_signed_residual(H, enc_b, qss_h, tmpdir, f"h_{a}")
+                H_rec_p = self._pad_to_blocks(H_rec, self.block_size)
+                mvs_ba = self._motion_estimate(A_p, B_p, self.block_size, self.search_range, self.mv_precision)
+                update = self._motion_compensate(H_rec_p, mvs_ba, self.block_size, self.mv_precision)[:height, :width]
+                L = A.astype(np.float64) + 0.5 * update.astype(np.float64)
+                qss_l = self.base_QSS
+                L_rec = self._encode_image(L, enc_a, qss_l, tmpdir, f"l_{a}")
+                self._write_mvs(f"{enc_a}_mv_ab.z", mvs_ab)
+                self._write_mvs(f"{enc_a}_mv_ba.z", mvs_ba)
+                with open(f"{enc_a}_qss_h.txt", "w") as f:
+                    f.write(f"{qss_h}\n")
+                with open(f"{enc_a}_qss_l.txt", "w") as f:
+                    f.write(f"{qss_l}\n")
+                update_rec = self._motion_compensate(H_rec_p, mvs_ba, self.block_size, self.mv_precision)[:height, :width]
+                A_rec = np.clip(L_rec.astype(np.float64) - 0.5 * update_rec.astype(np.float64), 0, 255).astype(np.uint8)
+                A_rec_p = self._pad_to_blocks(A_rec, self.block_size)
+                pred_ab_rec = self._motion_compensate(A_rec_p, mvs_ab, self.block_size, self.mv_precision)[:height, :width]
+                B_rec = np.clip(H_rec + pred_ab_rec.astype(np.float64), 0, 255).astype(np.uint8)
+                if self.enc_recon is not None:
+                    iio.imwrite(frame_name(self.enc_recon, a) + ".png", A_rec)
+                    iio.imwrite(frame_name(self.enc_recon, b) + ".png", B_rec)
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+        frames = list_frame_files(self.encoded_prefix)
+        self.total_output_size = sum(os.path.getsize(p) for paths in frames.values() for p in paths)
+        self.N_frames = N
+        self.width, self.height = width, height
+        BPP = (self.total_output_size * 8) / (N * width * height)
+        write_manifest(self.manifest_fn, {
+            "N_frames": N,
+            "height": height,
+            "width": width,
+            "transform": self.args.transform,
+            "file_extension": self.transform_codec.file_extension,
+            "GOP_size": self.GOP_size,
+            "block_size": self.block_size,
+            "search_range": self.search_range,
+            "QSS": self.base_QSS,
+            "mv_precision": self.mv_precision,
+            "block_rdo": 0,
+            "ibp": 0,
+            "mctf": 1,
+            "original": in_prefix,
+            "total_output_bytes": self.total_output_size,
+            "BPP": BPP,
+            "command": " ".join(sys.argv[1:]),
+        })
+        logging.info(f"Encoded {N} frames ({width}x{height}) into {self.total_output_size} bytes ({BPP} bits/pixel)")
+        return self.total_output_size
+
+    def _decode_mctf(self):
+        decoded_prefix = os.path.splitext(self.args.decoded)[0]
+        out_dir = os.path.dirname(decoded_prefix) or "."
+        if not os.path.isdir(out_dir):
+            raise IPP_Error(f"Output directory {out_dir} does not exist")
+        remove_frame_files(decoded_prefix)
+        info = read_manifest(self.manifest_fn, MANIFEST_REQUIRED_KEYS, "IPP.py")
+        if int(info["mctf"]) != 1:
+            raise IPP_Error("The sequence was not encoded with --mctf")
+        if int(info["QSS"]) != self.base_QSS:
+            raise IPP_Error(f"The sequence was encoded with -q {info['QSS']} but -q {self.base_QSS} is being used to decode it")
+        if int(info["mv_precision"]) != self.mv_precision:
+            raise IPP_Error(f"The sequence was encoded with --mv_precision {info['mv_precision']} but --mv_precision {self.mv_precision} is being used to decode it")
+        if info["transform"] != self.args.transform:
+            raise IPP_Error(f"The sequence was encoded with -T {info['transform']} but -T {self.args.transform} is being used to decode it")
+        if info["file_extension"] != self.transform_codec.file_extension:
+            raise IPP_Error(f"The sequence was encoded with a different entropy codec")
+        N = int(info["N_frames"])
+        height, width = int(info["height"]), int(info["width"])
+        tmpdir = tempfile.mkdtemp(prefix="ipp_mctf_dec_")
+        try:
+            for a in range(0, N, 2):
+                enc_a = frame_name(self.encoded_prefix, a)
+                dec_a = frame_name(decoded_prefix, a) + ".png"
+                if a + 1 >= N:
+                    self._set_qss(self.base_QSS)
+                    self.transform_codec.decode_fn(enc_a, dec_a)
+                    continue
+                b = a + 1
+                enc_b = frame_name(self.encoded_prefix, b)
+                with open(f"{enc_a}_qss_h.txt", "r") as f:
+                    qss_h = int(f.read().strip())
+                with open(f"{enc_a}_qss_l.txt", "r") as f:
+                    qss_l = int(f.read().strip())
+                H_rec = self._decode_signed_residual(enc_b, qss_h, tmpdir, f"h_{a}")
+                L_rec = self._decode_image(enc_a, qss_l, tmpdir, f"l_{a}")
+                H_rec_p = self._pad_to_blocks(H_rec, self.block_size)
+                height_p, width_p = H_rec_p.shape[:2]
+                mvs_ba = self._read_mvs(f"{enc_a}_mv_ba.z", height_p, width_p, self.block_size)
+                mvs_ab = self._read_mvs(f"{enc_a}_mv_ab.z", height_p, width_p, self.block_size)
+                update = self._motion_compensate(H_rec_p, mvs_ba, self.block_size, self.mv_precision)[:height, :width]
+                A_rec = np.clip(L_rec.astype(np.float64) - 0.5 * update.astype(np.float64), 0, 255).astype(np.uint8)
+                A_rec_p = self._pad_to_blocks(A_rec, self.block_size)
+                pred_ab = self._motion_compensate(A_rec_p, mvs_ab, self.block_size, self.mv_precision)[:height, :width]
+                B_rec = np.clip(H_rec + pred_ab.astype(np.float64), 0, 255).astype(np.uint8)
+                iio.imwrite(dec_a, A_rec)
+                iio.imwrite(frame_name(decoded_prefix, b) + ".png", B_rec)
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+        self.N_frames = N
+        self.width, self.height = width, height
+        self.decoded_prefix = decoded_prefix
+        self.original_prefix = info.get("original")
+        logging.info(f"Decoded {N} frames ({width}x{height})")
+        return self.total_output_size
+
     def encode(self):
+        if self.mctf:
+            return self._encode_mctf()
         if self.ibp:
             return self._encode_ibp()
         logging.debug("trace")
@@ -788,6 +992,7 @@ class CoDec(EVC.CoDec):
             "mv_precision": self.mv_precision,
             "block_rdo": int(self.block_rdo),
             "ibp": int(self.ibp),
+            "mctf": int(self.mctf),
             "QSS": self.base_QSS,
             "original": in_prefix,
             "total_output_bytes": self.total_output_size,
@@ -800,6 +1005,8 @@ class CoDec(EVC.CoDec):
     def decode(self):
         if os.path.exists(self.manifest_fn):
             info0 = read_manifest(self.manifest_fn, MANIFEST_REQUIRED_KEYS, "IPP.py")
+            if int(info0["mctf"]) == 1:
+                return self._decode_mctf()
             if int(info0["ibp"]) == 1:
                 return self._decode_ibp()
         logging.debug("trace")

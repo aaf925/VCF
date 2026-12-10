@@ -42,6 +42,7 @@ parser.parser_encode.add_argument("-G", "--GOP_size", type=parser.int_or_str, he
 parser.parser_encode.add_argument("-M", "--block_size", type=parser.int_or_str, help="Motion block size (default: 16)", default=16)
 parser.parser_encode.add_argument("-S", "--search_range", type=parser.int_or_str, help="Motion search range (default: 8)", default=8)
 parser.parser_encode.add_argument("--mv_precision", type=int, choices=(1, 2), help="MV precision: 1 = integer, 2 = half-pixel (default: 2)", default=2)
+parser.parser_encode.add_argument("--skip_threshold", type=float, help="Skip a P block if the mean absolute prediction error is <= this value (default: 0.0)", default=0.0)
 parser.parser_encode.add_argument("--enc_recon", type=str, help="Optional prefix to save the reconstructed frames of the encoder (validation)", default=None)
 
 parser.parser_decode.add_argument("-T", "--transform", type=str,
@@ -103,6 +104,7 @@ class CoDec(EVC.CoDec):
         self.mv_precision = int(getattr(args, "mv_precision", 2))
         if self.mv_precision not in (1, 2):
             raise IPP_Error(f"The MV precision must be 1 or 2 (current value: {self.mv_precision})")
+        self.skip_threshold = float(getattr(args, "skip_threshold", 0.0))
         self.base_QSS = max(1, int(round(float(getattr(args, "QSS", 32)))))
         self.adapt_qss = getattr(args, "quantizer", "deadzone") == "deadzone"
         if self.GOP_size < 1:
@@ -212,6 +214,15 @@ class CoDec(EVC.CoDec):
     def _write_mvs(self, path, mvs):
         with open(path, "wb") as f:
             f.write(zlib.compress(mvs.astype(np.int16).tobytes()))
+
+    def _write_modes(self, path, modes):
+        with open(path, "wb") as f:
+            f.write(zlib.compress(modes.astype(np.uint8).tobytes()))
+
+    def _read_modes(self, path, blocks_y, blocks_x):
+        with open(path, "rb") as f:
+            data = zlib.decompress(f.read())
+        return np.frombuffer(data, dtype=np.uint8).reshape(blocks_y, blocks_x)
 
     def _read_mvs(self, path, height, width, block_size):
         blocks_y = (height + block_size - 1) // block_size
@@ -326,6 +337,26 @@ class CoDec(EVC.CoDec):
                         pred_p = self._motion_compensate(ref_p, mvs, self.block_size, self.mv_precision)
                         pred = pred_p[:original.shape[0], :original.shape[1]]
                         residue = original.astype(np.int16) - pred.astype(np.int16)
+                        blocks_y = original_p.shape[0] // self.block_size
+                        blocks_x = original_p.shape[1] // self.block_size
+                        modes = np.zeros((blocks_y, blocks_x), dtype=np.uint8)
+                        for by in range(blocks_y):
+                            y0 = by * self.block_size
+                            if y0 >= original.shape[0]:
+                                continue
+                            y1 = min(y0 + self.block_size, original.shape[0])
+                            for bx in range(blocks_x):
+                                x0 = bx * self.block_size
+                                if x0 >= original.shape[1]:
+                                    continue
+                                x1 = min(x0 + self.block_size, original.shape[1])
+                                error = np.abs(original[y0:y1, x0:x1].astype(np.int16)
+                                               - pred[y0:y1, x0:x1].astype(np.int16)).mean()
+                                if error <= self.skip_threshold:
+                                    modes[by, bx] = 1
+                                    residue[y0:y1, x0:x1] = 0
+                        if modes.any():
+                            self._write_modes(f"{encoded_fn}_modes.z", modes)
                         residue8 = np.clip(residue + 128, 0, 255).astype(np.uint8)
                         res_in = os.path.join(tmpdir, f"res_in_{i:04d}.png")
                         iio.imwrite(res_in, residue8)
@@ -335,6 +366,18 @@ class CoDec(EVC.CoDec):
                         residue_rec = iio.imread(res_dec).astype(np.int16)
                         if residue_rec.ndim == 2:
                             residue_rec = residue_rec[:, :, np.newaxis]
+                        for by in range(blocks_y):
+                            y0 = by * self.block_size
+                            if y0 >= original.shape[0]:
+                                continue
+                            y1 = min(y0 + self.block_size, original.shape[0])
+                            for bx in range(blocks_x):
+                                x0 = bx * self.block_size
+                                if x0 >= original.shape[1]:
+                                    continue
+                                x1 = min(x0 + self.block_size, original.shape[1])
+                                if modes[by, bx]:
+                                    residue_rec[y0:y1, x0:x1] = 128
                         recon = np.clip(pred.astype(np.int16) + (residue_rec - 128), 0, 255).astype(np.uint8)
                         if recon.shape[2] == 1:
                             recon = recon[:, :, 0]
@@ -437,6 +480,25 @@ class CoDec(EVC.CoDec):
                         mvs = self._read_mvs(f"{encoded_fn}_mv.z", ref_p.shape[0], ref_p.shape[1], self.block_size)
                         pred_p = self._motion_compensate(ref_p, mvs, self.block_size, self.mv_precision)
                         pred = pred_p[:ref.shape[0], :ref.shape[1]]
+                        blocks_y = ref_p.shape[0] // self.block_size
+                        blocks_x = ref_p.shape[1] // self.block_size
+                        mode_path = f"{encoded_fn}_modes.z"
+                        if os.path.exists(mode_path):
+                            modes = self._read_modes(mode_path, blocks_y, blocks_x)
+                        else:
+                            modes = np.zeros((blocks_y, blocks_x), dtype=np.uint8)
+                        for by in range(blocks_y):
+                            y0 = by * self.block_size
+                            if y0 >= ref.shape[0]:
+                                continue
+                            y1 = min(y0 + self.block_size, ref.shape[0])
+                            for bx in range(blocks_x):
+                                x0 = bx * self.block_size
+                                if x0 >= ref.shape[1]:
+                                    continue
+                                x1 = min(x0 + self.block_size, ref.shape[1])
+                                if modes[by, bx]:
+                                    residue_rec[y0:y1, x0:x1] = 128
                         recon = np.clip(pred.astype(np.int16) + (residue_rec - 128), 0, 255).astype(np.uint8)
                         if recon.shape[2] == 1:
                             recon = recon[:, :, 0]

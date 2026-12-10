@@ -12,6 +12,9 @@ Documentación de las sesiones del curso sobre VCF. Cada informe recoge:
 >
 > **Checklist de entregables**: [ENTREGABLES.md](ENTREGABLES.md) resume cada
 > To-Do, su estado y la evidencia.
+>
+> **Ejecución de notebooks**: [EJECUCION_NOTEBOOKS.md](EJECUCION_NOTEBOOKS.md)
+> (28/28 notebooks ejecutables, 0 errores).
 
 ## Índice
 

@@ -102,6 +102,24 @@ python 2D-DWT.py encode --hh_qss_scale 2
 | `236cf1b` | IPP: MCTF |
 | `4ceebf0` | Block RDO con zigzag y docstrings |
 
+## Desviaciones y notas
+
+- **Sesión 5, punto 1**: los bits reales por bloque se obtienen con **zlib**
+  (codificación independiente por bloque para la decisión RDO). La página
+  recomienda codificación aritmética; no se ha usado porque en estas pruebas
+  zlib da mejor tasa. El stream final del block-RDO es zlib compartido por
+  frame (los bloques se deciden de forma independiente).
+- **Sesión 5, punto 5**: las B usan como referencias los dos anclas del GOP
+  (I al inicio y P al final), que son las referencias que rodean al frame.
+- Los To-Do de la página de la sesión 5 apuntan a `IPP_DCT.ipynb` y
+  `MCTF.ipynb`, que **no existen** en el `main` actual. Se ha implementado
+  `IPP.py` siguiendo `TODO.md`.
+- Los notebooks de cuantización/color tienen variantes opcionales (PNM, PNG,
+  Huffman, zlib, filtros) que no se han ejecutado todas; sí los códecs
+  principales y sus curvas RD. No hay To-Do asociado.
+- QSS 16 en la 2D-DCT original desborda los índices `uint8`; por eso las curvas
+  RD usan QSS >= 32.
+
 ## Documentación
 
 - Informes por sesión: `00_entorno.md` … `08_standards.md`.

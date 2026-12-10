@@ -94,6 +94,9 @@ Se implementó una primera versión de `IPP.py` (commits `5c51f8a` y `c37be72`):
   usará el decoder.
 - Residuo con signo codificado con el pipeline 2D (offset 128).
 - MVs comprimidos con zlib en `<encoded>_NNNN_mv.z`, contabilizados en la tasa.
+- Modo skip opcional (`--skip_threshold`): si el error medio de predicción de
+  un bloque no supera el umbral, no se codifica su residuo y el mapa de modos
+  se guarda en `<encoded>_NNNN_modes.z` (solo si hay algún bloque skip).
 - `-G 1` reproduce `III.py` exactamente (251 837 bytes, mismo Rate/RMSE).
 
 Resultados con 8 frames de `mobile` (352x288, QSS base 32):
@@ -106,6 +109,9 @@ Resultados con 8 frames de `mobile` (352x288, QSS base 32):
 | IPP M=8, S=8, QSS fijo, MV entero | 1.4847 | 13.9358 | 15.4205 |
 | IPP M=16, S=8, QSS adaptativo, MV entero | 1.3929 | 14.6739 | 16.0668 |
 | IPP M=16, S=8, QSS adaptativo, MV 1/2 píxel | 1.1340 | 14.8762 | 16.0102 |
+| IPP + skip 0 (solo exactos) | 1.1340 | 14.8762 | 16.0102 |
+| IPP + skip 4 | 1.1357 | 14.8766 | 16.0123 |
+| IPP + skip 8 | 1.1214 | 15.0645 | 16.1859 |
 
 Curvas RD (IPP con `-G 8 -M 16 -S 8`, QSS adaptativo y MV a 1/2 píxel):
 
@@ -133,7 +139,10 @@ Notas:
 - Mejorar la predicción con ME subpíxel (`--mv_precision 2`) reduce la tasa un
   18.6 % (1.3929 -> 1.1340 bpp) a cambio de +0.20 de RMSE, con bucle cerrado
   verificado.
-- Pendiente: modos I/P/skip con RDO, procesado a nivel de frame y MCTF/IBP.
+- El modo skip no mejora J en `mobile`: un umbral que ahorra bits (8) sube el
+  RMSE más de lo que baja la tasa. Su utilidad está en contenido casi estático
+  (bloques sin error de predicción), donde evita codificar residuo nulo.
+- Pendiente: selección I/P con bits reales por bloque (RDO), MCTF e IBP.
   La tarea 4 de perceptual (QSS según la entropía local del movimiento) ya está
   implementada sobre este `IPP.py` (ver informe de la sesión 7).
 

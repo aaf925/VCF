@@ -130,8 +130,8 @@ Resultados con 8 frames de `mobile` (352x288, QSS base 32):
 | IPP + skip 4 | 1.1357 | 14.8766 | 16.0123 |
 | IPP + skip 8 | 1.1214 | 15.0645 | 16.1859 |
 | IPP + RDO QSS (`--rdo_qss`) | 1.5579 | 12.5016 | 14.0595 |
-| IPP + block RDO (`--block_rdo`) | 3.4284 | 8.9864 | 12.4148 |
-| IPP + block RDO + RDO QSS | 5.3481 | 6.4778 | 11.8259 |
+| IPP + block RDO (`--block_rdo`) | 3.4070 | 8.9869 | 12.3939 |
+| IPP + block RDO + RDO QSS | 5.3470 | 6.4782 | 11.8252 |
 | IPP IBP `-G 4` | 1.3009 | 14.9904 | 16.2913 |
 | IPP IP `-G 4` | 1.3396 | 14.6842 | 16.0238 |
 | IPP IBP `-G 5` | 1.2870 | 15.1650 | 16.4520 |
@@ -170,7 +170,7 @@ Notas:
 - El RDO de QSS baja `J` de 16.01 a 14.06, pero a costa de subir la tasa a
   1.56 bpp y usar QSS más finos (26-28): optimiza `J = R + D` con lambda = 1,
   no la tasa. Para un objetivo de tasa habría que fijar `-q` o ajustar lambda.
-- El block-RDO obtiene el mejor `J` (12.41), pero a tasa alta (3.43 bpp): elige
+- El block-RDO obtiene el mejor `J` (12.39), pero a tasa alta (3.41 bpp): elige
   ~360-380 bloques P y 14-34 I por frame. Usa zlib por bloque/frame; sustituirlo
   por codificación aritmética debería bajar la tasa. Combinado con búsqueda de
   QSS (`--block_rdo --rdo_qss`) baja `J` a 11.83 (5.35 bpp, RMSE 6.48), usando

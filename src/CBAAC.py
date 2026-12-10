@@ -1,4 +1,8 @@
-'''Context-based adaptive arithmetic coding'''
+'''Context-based adaptive arithmetic coding (CBAAC).
+
+For 2D images the context of a pixel is its causal neighbourhood (W, N, NW,
+...). For other shapes the previous N symbols in raster order are used.
+'''
 
 import io
 import sys

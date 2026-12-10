@@ -1,8 +1,8 @@
 '''Exploiting spatial redundancy with a 2D Learned Block Transform (LBT) of constant block size.
 
-The transform (a linear autoencoder) is trained for each image,
-minimizing the reconstruction error plus (with -L) a coding gain term,
-and its decoding part is sent to the decoder as side information.
+The separable transform is Y = A X A^T and X_hat = C Y C^T, with A and C of
+size B x B. A and C are trained for each image, minimizing the reconstruction
+error plus (with -L) a coding-gain term. Only C is sent to the decoder.
 '''
 
 import io

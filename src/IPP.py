@@ -1,16 +1,25 @@
-'''IPP coding: hybrid video codec with I and P frames.
+'''IPP coding: motion-compensated hybrid video codec for VCF.
 
-This is the first milestone of the IPP.py proposal in TODO.md:
+The sequence is divided in GOPs of -G frames. The first frame of each GOP is
+an I-frame, encoded with the 2D pipeline selected by -T, -t, -a, -f and -c
+(as III.py). The rest are P-frames predicted (closed loop) from the previous
+reconstructed frame, with block motion estimation (-M, -S).
 
-- The sequence is divided in GOPs of -G frames.
-- The first frame of each GOP is an I-frame, encoded exactly as III.py
-  (with the 2D pipeline selected by -T, -t, -a, -f and -c).
-- P-frames are not implemented yet; therefore only -G 1 is accepted for
-  the moment. With -G 1 the output must be identical to III.py.
+Additional modes:
+- --mv_precision 1|2: integer or half-pixel motion vectors.
+- --skip_threshold: per-block skip mode.
+- --rdo_qss: choose the QSS of each P-frame with the actual code-stream size.
+- --block_rdo: per-block I/P/skip decision with independent coding and actual
+  bits.
+- --ibp: I + bidirectional B + P GOP structure.
+- --mctf: motion-compensated temporal filtering (Haar lifting).
+- --enc_recon: save the reconstructed frames of the encoder (validation).
+
+-G 1 reproduces III.py exactly.
 
 Files (default prefixes, see -o, -e and -d):
 
-  encode: /tmp/original_NNNN.png -> /tmp/encoded_NNNN* (I-frames)
+  encode: /tmp/original_NNNN.png -> /tmp/encoded_NNNN* (frame code-streams)
           -> /tmp/encoded_IPP.txt (manifest)
 
   decode: /tmp/encoded_NNNN* -> /tmp/decoded_NNNN.png
@@ -41,7 +50,7 @@ parser.parser_encode.add_argument("-T", "--transform", type=str,
     help=f"2D-transform (default: {EVC.DEFAULT_TRANSFORM})",
     default=EVC.DEFAULT_TRANSFORM)
 parser.parser_encode.add_argument("-N", "--number_of_frames", type=parser.int_or_str, help="Number of frames to encode (default: all the frames of the input sequence)", default=None)
-parser.parser_encode.add_argument("-G", "--GOP_size", type=parser.int_or_str, help="GOP size (default: 10). Only -G 1 is implemented so far", default=10)
+parser.parser_encode.add_argument("-G", "--GOP_size", type=parser.int_or_str, help="GOP size (default: 10)", default=10)
 parser.parser_encode.add_argument("-M", "--block_size", type=parser.int_or_str, help="Motion block size (default: 16)", default=16)
 parser.parser_encode.add_argument("-S", "--search_range", type=parser.int_or_str, help="Motion search range (default: 8)", default=8)
 parser.parser_encode.add_argument("--mv_precision", type=int, choices=(1, 2), help="MV precision: 1 = integer, 2 = half-pixel (default: 2)", default=2)
@@ -56,7 +65,7 @@ parser.parser_decode.add_argument("-T", "--transform", type=str,
     help=f"2D-transform (default: {EVC.DEFAULT_TRANSFORM})",
     default=EVC.DEFAULT_TRANSFORM)
 parser.parser_decode.add_argument("-N", "--number_of_frames", type=parser.int_or_str, help=f"Number of frames to decode (default: {EVC.N_FRAMES})", default=f"{EVC.N_FRAMES}")
-parser.parser_decode.add_argument("-G", "--GOP_size", type=parser.int_or_str, help="GOP size (default: 10). Only -G 1 is implemented so far", default=10)
+parser.parser_decode.add_argument("-G", "--GOP_size", type=parser.int_or_str, help="GOP size (default: 10)", default=10)
 parser.parser_decode.add_argument("-M", "--block_size", type=parser.int_or_str, help="Motion block size (default: 16)", default=16)
 parser.parser_decode.add_argument("-S", "--search_range", type=parser.int_or_str, help="Motion search range (default: 8)", default=8)
 parser.parser_decode.add_argument("--mv_precision", type=int, choices=(1, 2), help="MV precision: 1 = integer, 2 = half-pixel (default: 2)", default=2)
@@ -95,6 +104,16 @@ write_manifest = EVC.write_manifest
 
 MANIFEST_REQUIRED_KEYS = ("N_frames", "height", "width", "transform", "file_extension", "GOP_size", "QSS", "mv_precision", "block_rdo", "ibp", "mctf")
 
+def _zigzag_order(n):
+    order = []
+    for s in range(2 * n - 1):
+        indexes = range(s + 1) if s % 2 == 0 else range(s, -1, -1)
+        for i in indexes:
+            j = s - i
+            if i < n and j < n:
+                order.append(i * n + j)
+    return np.array(order, dtype=np.int32)
+
 class CoDec(EVC.CoDec):
 
     def __init__(self, args):
@@ -123,6 +142,7 @@ class CoDec(EVC.CoDec):
         self.base_QSS = max(1, int(round(float(getattr(args, "QSS", 32)))))
         self.adapt_qss = getattr(args, "quantizer", "deadzone") == "deadzone"
         self.rdo_qss = self.rdo_qss and self.adapt_qss
+        self.zigzag = _zigzag_order(self.block_size)
         if self.GOP_size < 1:
             raise IPP_Error(f"The GOP size (-G) must be >= 1 (current value: {self.GOP_size})")
         self.N_frames = 0
@@ -286,12 +306,14 @@ class CoDec(EVC.CoDec):
     def _encode_block_payload(self, residual, qss):
         coef = self._block_dct(residual.astype(np.float64))
         indexes = np.round(coef / qss).astype(np.int16)
-        if indexes.size and np.max(np.abs(indexes)) > 127:
-            payload = b"\x02" + zlib.compress(indexes.astype(np.int16).tobytes())
-        else:
-            payload = b"\x01" + zlib.compress(indexes.astype(np.int8).tobytes())
         recon = self._block_idct(indexes.astype(np.float64) * qss)
-        return payload, indexes, recon
+        flat = indexes.reshape(-1, indexes.shape[2])
+        zigzag = flat[self.zigzag, :].reshape(indexes.shape)
+        if zigzag.size and np.max(np.abs(zigzag)) > 127:
+            payload = b"\x02" + zlib.compress(zigzag.astype(np.int16).tobytes())
+        else:
+            payload = b"\x01" + zlib.compress(zigzag.astype(np.int8).tobytes())
+        return payload, zigzag, recon
 
     def _block_rmse(self, a, b):
         return float(np.sqrt(np.mean((a.astype(np.float64) - b.astype(np.float64)) ** 2)))
@@ -371,7 +393,12 @@ class CoDec(EVC.CoDec):
             for bx in range(blocks_x):
                 x0 = bx * self.block_size
                 mode = int(modes[by, bx])
-                residual = self._block_idct(blocks[by, bx].astype(np.float64) * qss)
+                zigzag = blocks[by, bx]
+                flat = zigzag.reshape(-1, channels)
+                normal = np.empty_like(flat)
+                normal[self.zigzag, :] = flat
+                indexes = normal.reshape(self.block_size, self.block_size, channels)
+                residual = self._block_idct(indexes.astype(np.float64) * qss)
                 if mode == 0:
                     recon = prediction[y0:y0 + self.block_size, x0:x0 + self.block_size] + residual
                 elif mode == 1:

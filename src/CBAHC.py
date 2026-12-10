@@ -1,4 +1,8 @@
-'''Context-based adaptive Huffman coding (CBAHC).'''
+'''Context-based adaptive Huffman coding (CBAHC).
+
+For 2D images the context of a pixel is its causal neighbourhood (W, N, NW,
+...). For other shapes the previous N symbols in raster order are used.
+'''
 
 import io
 import numpy as np

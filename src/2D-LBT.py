@@ -10,6 +10,7 @@ import io
 import numpy as np
 #import pywt # pip install pywavelets
 import os
+import math
 import torch
 import torch.nn as nn
 import torch.optim as optim
@@ -28,11 +29,8 @@ import color_transform_functions # from_RGB() and to_RGB() depend on -t
 
 from information_theory import distortion # pip install "information_theory @ git+https://github.com/vicente-gonzalez-ruiz/information_theory"
 
-import cv2
-
 default_block_size = 8
 default_CT = "YCoCg"
-perceptual_quantization = False
 disable_subbands = False
 
 #_parser, parser_encode, parser_decode = parser.create_parser(description=__doc__)
@@ -42,14 +40,12 @@ parser.parser_encode.add_argument("--side_info", type=str, help="File where the 
 parser.parser_encode.add_argument("--epochs", type=int, help="Number of training epochs (default: %(default)s)", default=1000)
 parser.parser_encode.add_argument("--lr", type=float, help="Learning rate (default: %(default)s)", default=1e-3)
 parser.parser_encode.add_argument("-t", "--color_transform", type=parser.int_or_str, help=f"Color transform (default: \"{default_CT}\")", default=default_CT)
-parser.parser_encode.add_argument("-p", "--perceptual_quantization", action='store_true', help=f"Use perceptual quantization (default: \"{perceptual_quantization}\")", default=perceptual_quantization)
 parser.parser_encode.add_argument("-L", "--Lambda", type=parser.int_or_str, help="Relative weight between the rate and the distortion. If provided (float), the block size is RD-optimized between {2**i; i=1,2,3,4,5,6,7}. For example, if Lambda=1.0, then the rate and the distortion have the same weight. (default: 1e-6)", default=None)
 parser.parser_encode.add_argument("-x", "--disable_subbands", action='store_true', help=f"Disable the coefficients reordering in subbands (default: \"{disable_subbands}\")", default=disable_subbands)
 
 parser.parser_decode.add_argument("-B", "--block_size_DCT", type=parser.int_or_str, help=f"Block size (default: {default_block_size})", default=default_block_size)
 parser.parser_decode.add_argument("--side_info", type=str, help="File from which the trained weights are loaded (default: <encoded>.weights.pth)", default=None)
 parser.parser_decode.add_argument("-t", "--color_transform", type=parser.int_or_str, help=f"Color transform (default: \"{default_CT}\")", default=default_CT)
-parser.parser_decode.add_argument("-p", "--perceptual_quantization", action='store_true', help=f"Use perceptual dequantization (default: \"{perceptual_quantization}\")", default=perceptual_quantization)
 parser.parser_decode.add_argument("-x", "--disable_subbands", action='store_true', help=f"Disable the coefficients reordering in subbands (default: \"{disable_subbands}\")", default=disable_subbands)
 
 args = parser.parser.parse_known_args()[0]
@@ -58,31 +54,34 @@ CT = importlib.import_module(args.color_transform)
 from_RGB, to_RGB = color_transform_functions.get(args.color_transform, CT)
 
 class LBTModel(nn.Module):
-    def __init__(self, n_features):
+    def __init__(self, block_size):
         super(LBTModel, self).__init__()
-        # Encoder: input -> coefficients
-        self.encoder = nn.Linear(n_features, n_features, bias=False)
-        # Decoder: coefficients -> reconstruction
-        self.decoder = nn.Linear(n_features, n_features, bias=False)
-
-        # Initialization of the weights
+        self.block_size = block_size
+        self.analysis = nn.Parameter(torch.empty(block_size, block_size))
+        self.synthesis = nn.Parameter(torch.empty(block_size, block_size))
         self.reset_weights()
 
     def reset_weights(self):
-        nn.init.normal_(self.encoder.weight, std=0.02)
-        nn.init.normal_(self.decoder.weight, std=0.02)
+        nn.init.normal_(self.analysis, std=0.02)
+        nn.init.normal_(self.synthesis, std=0.02)
+
+    def transform(self, x):
+        return torch.matmul(torch.matmul(self.analysis, x), self.analysis.t())
+
+    def inverse(self, y):
+        return torch.matmul(torch.matmul(self.synthesis, y), self.synthesis.t())
 
     def forward(self, x):
-        y = self.encoder(x)
-        x_hat = self.decoder(y)
+        y = self.transform(x)
+        x_hat = self.inverse(y)
         return x_hat, y
 
 class LearnedBlockTransform:
-    def __init__(self, block_size: int, epochs: int = 100, lr: float = 1e-3, lambda_gain: float = 1e-6):
+    def __init__(self, block_size: int, epochs: int = 100, lr: float = 1e-3, lambda_gain: float = 1e-6, qss: float = 1.0):
         self.B = block_size
-        self.N = block_size * block_size
-        self.model = LBTModel(self.N)
+        self.model = LBTModel(block_size)
         self.mean_val = 0.0
+        self.qss = max(float(qss), 1e-6)
 
         self.epochs = epochs
         self.lr = lr
@@ -98,8 +97,8 @@ class LearnedBlockTransform:
         self.model.reset_weights() # Reset the weights to train from scratch
         self.model.train()
 
-        blocks_flat = self._extract_blocks(img).reshape(-1, self.N)
-        X = torch.from_numpy(blocks_flat).float()
+        blocks = self._extract_blocks(img)
+        X = torch.from_numpy(blocks).float()
 
         # Mean, to center the data
         self.mean_val = X.mean().item()
@@ -117,7 +116,8 @@ class LearnedBlockTransform:
 
             if self.lambda_gain > 0:
                 variances = torch.var(y, dim=0, unbiased=False) + 1e-6
-                coding_gain_loss = torch.mean(torch.log(variances))
+                rate = 0.5 * torch.log2(2.0 * math.pi * math.e * variances / (self.qss ** 2) + 1e-12)
+                coding_gain_loss = torch.mean(torch.clamp(rate, min=0.0))
                 loss = mse_loss + self.lambda_gain * coding_gain_loss
             else:
                 loss = mse_loss
@@ -132,17 +132,18 @@ class LearnedBlockTransform:
                     logging.info(f"Epoch [{epoch+1}/{self.epochs}] - Loss {loss.item():.6f} (MSE: {mse_loss.item():.6f})")
 
         # --- Step 3: save the side information (only the decoder) ---
-        # Only the weights of the decoder (inverse transform) and the mean are saved
-        # The encoder is not needed for decoding
+        # Only the synthesis matrix (inverse transform) and the mean are saved.
+        # With the separable transform the side information is B x B instead of
+        # B^2 x B^2.
         torch.save({
-            'decoder_state': self.model.decoder.state_dict(),
+            'synthesis': self.model.synthesis.detach().cpu(),
             'mean_val': self.mean_val
         }, side_info_file)
 
         # --- Step 4: encoding (inference) ---
         self.model.eval()
         with torch.no_grad():
-            y_coeffs = self.model.encoder(X)
+            y_coeffs = self.model.transform(X)
             y_numpy = y_coeffs.numpy()
 
         H, W, C = img.shape
@@ -158,18 +159,19 @@ class LearnedBlockTransform:
             raise FileNotFoundError(f"Weights file not found: {side_info_file}")
 
         checkpoint = torch.load(side_info_file)
-        self.model.decoder.load_state_dict(checkpoint['decoder_state'])
+        with torch.no_grad():
+            self.model.synthesis.copy_(checkpoint['synthesis'])
         self.mean_val = checkpoint['mean_val']
 
         self.model.eval()
 
         # --- Step 2: decoding ---
         H, W, C = shape
-        coeffs_flat = self._extract_blocks(coeffs_img).reshape(-1, self.N)
+        coeffs = self._extract_blocks(coeffs_img)
 
         with torch.no_grad():
-            Y = torch.from_numpy(coeffs_flat).float()
-            x_recon = self.model.decoder(Y)
+            Y = torch.from_numpy(coeffs).float()
+            x_recon = self.model.inverse(Y)
             # Add the saved mean
             x_recon = x_recon + self.mean_val
             x_numpy = x_recon.numpy()
@@ -212,47 +214,10 @@ class CoDec(CT.CoDec):
         super().__init__(args)
         self.block_size = args.block_size_DCT
         logging.debug(f"block_size = {self.block_size}")
-        if args.perceptual_quantization:
-            # See http://www.jatit.org/volumes/Vol70No3/24Vol70No3.pdf
-            # Luma
-            self.Y_QSSs = np.array([[16, 11, 10, 16, 24, 40, 51, 61], 
-                                        [12, 12, 14, 19, 26, 58, 60, 55],
-                                        [14, 13, 16, 24, 40, 57, 69, 56],
-                                        [14, 17, 22, 29, 51, 87, 80, 62],
-                                        [18, 22, 37, 56, 68, 109, 103, 77],
-                                        [24, 35, 55, 64, 81, 104, 113, 92],
-                                        [49, 64, 78, 87, 103, 121, 120, 101],
-                                        [72, 92, 95, 98, 112, 100, 103, 99]])
-            # Chroma
-            self.C_QSSs = np.array([[17, 18, 24, 47, 99, 99, 99, 99], 
-                                        [18, 21, 26, 66, 99, 99, 99, 99],
-                                        [24, 26, 56, 99, 99, 99, 99, 99],
-                                        [47, 66, 99, 99, 99, 99, 99, 99],
-                                        [99, 99, 99, 99, 99, 99, 99, 99],
-                                        [99, 99, 99, 99, 99, 99, 99, 99],
-                                        [99, 99, 99, 99, 99, 99, 99, 99],
-                                        [99, 99, 99, 99, 99, 99, 99, 99]])
-            self.C_QSSs = self.C_QSSs.astype(np.uint8)
-            self.Y_QSSs = self.Y_QSSs.astype(np.uint8)
-            if (self.block_size < 8):
-                inter=cv2.INTER_AREA
-            else:
-                inter=cv2.INTER_LINEAR
-            self.C_QSSs = cv2.resize(self.C_QSSs, (self.block_size,self.block_size), interpolation=inter)
-            self.Y_QSSs = cv2.resize(self.Y_QSSs, (self.block_size,self.block_size), interpolation=inter)
-            #self.quantize_DCT = self.perceptual_quantize_decom
-            #self.dequantize_DCT = self.perceptual_dequantize_decom
-        else:
-            pass
-            #self.quantize_DCT = self.quantize_decom
-            #self.dequantize_DCT = self.dequantize_decom
 
         if self.encoding:
             if args.Lambda is not None:
-                if not args.perceptual_quantization:
-                    self.Lambda = float(args.Lambda)
-                else:
-                    logging.warning("sorry, perceptual quantization is only available for block_size=8")
+                self.Lambda = float(args.Lambda)
         if args.quantizer == "deadzone":
             self.offset = 128 # Be careful with this
         else:
@@ -269,10 +234,11 @@ class CoDec(CT.CoDec):
 
         # 3. LBT with these parameters
         self.lbt = LearnedBlockTransform(
-            self.block_size, 
-            epochs=epochs, 
-            lr=lr, 
-            lambda_gain=lambda_gain
+            self.block_size,
+            epochs=epochs,
+            lr=lr,
+            lambda_gain=lambda_gain,
+            qss=getattr(args, "QSS", 1.0)
         )
 
 
@@ -403,25 +369,6 @@ class CoDec(CT.CoDec):
 
 
         #
-        # Perceptual quantization.
-        #
-        if args.perceptual_quantization:
-            logging.debug(f"Using perceptual quantization with block_size = {self.block_size}")
-            blocks_in_y = int(img.shape[0]/self.block_size)
-            blocks_in_x = int(img.shape[1]/self.block_size)
-            for by in range(blocks_in_y):
-                for bx in range(blocks_in_x):
-                    block = DCT_img[by*self.block_size:(by+1)*self.block_size,
-                                    bx*self.block_size:(bx+1)*self.block_size,
-                                    :]
-                    block[..., 0] *= (self.Y_QSSs/121)
-                    block[..., 1] *= (self.C_QSSs/99)
-                    block[..., 2] *= (self.C_QSSs/99)
-                    DCT_img[by*self.block_size:(by+1)*self.block_size,
-                            bx*self.block_size:(bx+1)*self.block_size,
-                            :] = block
-
-        #
         # Coefficients reordering in subbands. Improves entropy
         # coding.
         if args.disable_subbands:
@@ -516,25 +463,6 @@ class CoDec(CT.CoDec):
             DCT_y = get_blocks(decom_y, self.block_size, self.block_size)
 
         #
-        # Perceptual de-quantization.
-        #
-        if args.perceptual_quantization:
-            logging.debug(f"Using perceptual de-quantization with block_size = {self.block_size}")
-            blocks_in_y = int(DCT_y.shape[0]/self.block_size)
-            blocks_in_x = int(DCT_y.shape[1]/self.block_size)
-            for by in range(blocks_in_y):
-                for bx in range(blocks_in_x):
-                    block = DCT_y[by*self.block_size:(by+1)*self.block_size,
-                                  bx*self.block_size:(bx+1)*self.block_size,
-                                  :].astype(np.float64)
-                    block[..., 0] /= (self.Y_QSSs/121)
-                    block[..., 1] /= (self.C_QSSs/99)
-                    block[..., 2] /= (self.C_QSSs/99)
-                    DCT_y[by*self.block_size:(by+1)*self.block_size,
-                          bx*self.block_size:(bx+1)*self.block_size,
-                          :] = block
-
-        #
         # Inverse spatial transform.
         if self.args.side_info is not None:
             side_info_path = self.args.side_info
@@ -590,56 +518,6 @@ class CoDec(CT.CoDec):
     def dequantize_decom(self, decom_k, fn="/tmp/encoded"):
         logging.debug("trace")
         decom_y = self.dequantize_fn(decom_k, fn)
-        return decom_y
-
-    def perceptual_quantize_decom(self, decom):
-        logging.debug("trace")
-        logging.debug(f"Using perceptual quantization with block_size = {self.block_size}")
-        subbands_in_y = self.block_size
-        subbands_in_x = self.block_size
-        subband_y_size = int(decom.shape[0]/self.block_size)
-        subband_x_size = int(decom.shape[1]/self.block_size)
-        #decom_k = np.empty_like(decom, dtype=np.int16)
-        decom_k = decom
-        for sb_y in range(subbands_in_y):
-            for sb_x in range(subbands_in_x):
-                subband = decom[sb_y*subband_y_size:(sb_y+1)*subband_y_size,
-                                sb_x*subband_x_size:(sb_x+1)*subband_x_size,
-                                :]
-                subband_k = np.empty_like(subband, dtype=np.int16)
-                self.QSS *= (self.Y_QSSs[sb_y,sb_x]/121)
-                subband_k[..., 0] = self.quantize(subband[..., 0])
-                self.QSS *= (self.C_QSSs[sb_y,sb_x]/99)
-                subband_k[..., 1] = self.quantize(subband[..., 1])
-                subband_k[..., 2] = self.quantize(subband[..., 2])
-                decom_k[sb_y*subband_y_size:(sb_y+1)*subband_y_size,
-                        sb_x*subband_x_size:(sb_x+1)*subband_x_size,
-                        :] = subband_k
-        return decom_k
-
-    def perceptual_dequantize_decom(self, decom_k):
-        logging.debug("trace")
-        logging.debug(f"Using perceptual dequantization with block_size = {self.block_size}")
-        subbands_in_y = self.block_size
-        subbands_in_x = self.block_size
-        subband_y_size = int(decom_k.shape[0]/self.block_size)
-        subband_x_size = int(decom_k.shape[1]/self.block_size)
-        #decom_y = np.empty_like(decom_k, dtype=np.int16)
-        decom_y = decom_k
-        for sb_y in range(subbands_in_y):
-            for sb_x in range(subbands_in_x):
-                subband_k = decom_k[sb_y*subband_y_size:(sb_y+1)*subband_y_size,
-                                    sb_x*subband_x_size:(sb_x+1)*subband_x_size,
-                                    :]
-                subband_y = np.empty_like(subband_k, dtype=np.int16)
-                self.QSS *= (self.Y_QSSs[sb_y,sb_x]/121)
-                subband_y[..., 0] = self.dequantize(subband_k[..., 0])
-                self.QSS *= (self.C_QSSs[sb_y,sb_x]/99)
-                subband_y[..., 1] = self.dequantize(subband_k[..., 1])
-                subband_y[..., 2] = self.dequantize(subband_k[..., 2])
-                decom_k[sb_y*subband_y_size:(sb_y+1)*subband_y_size,
-                        sb_x*subband_x_size:(sb_x+1)*subband_x_size,
-                        :] = subband_y
         return decom_y
 
 if __name__ == "__main__":

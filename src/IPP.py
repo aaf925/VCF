@@ -18,6 +18,7 @@ Files (default prefixes, see -o, -e and -d):
 
 import sys
 import os
+import glob
 import math
 import zlib
 import tempfile
@@ -43,6 +44,7 @@ parser.parser_encode.add_argument("-M", "--block_size", type=parser.int_or_str, 
 parser.parser_encode.add_argument("-S", "--search_range", type=parser.int_or_str, help="Motion search range (default: 8)", default=8)
 parser.parser_encode.add_argument("--mv_precision", type=int, choices=(1, 2), help="MV precision: 1 = integer, 2 = half-pixel (default: 2)", default=2)
 parser.parser_encode.add_argument("--skip_threshold", type=float, help="Skip a P block if the mean absolute prediction error is <= this value (default: 0.0)", default=0.0)
+parser.parser_encode.add_argument("--rdo_qss", action="store_true", help="Choose the QSS of each P-frame minimizing J = R + D with the actual code-stream size (default: disabled)", default=False)
 parser.parser_encode.add_argument("--enc_recon", type=str, help="Optional prefix to save the reconstructed frames of the encoder (validation)", default=None)
 
 parser.parser_decode.add_argument("-T", "--transform", type=str,
@@ -105,8 +107,10 @@ class CoDec(EVC.CoDec):
         if self.mv_precision not in (1, 2):
             raise IPP_Error(f"The MV precision must be 1 or 2 (current value: {self.mv_precision})")
         self.skip_threshold = float(getattr(args, "skip_threshold", 0.0))
+        self.rdo_qss = bool(getattr(args, "rdo_qss", False))
         self.base_QSS = max(1, int(round(float(getattr(args, "QSS", 32)))))
         self.adapt_qss = getattr(args, "quantizer", "deadzone") == "deadzone"
+        self.rdo_qss = self.rdo_qss and self.adapt_qss
         if self.GOP_size < 1:
             raise IPP_Error(f"The GOP size (-G) must be >= 1 (current value: {self.GOP_size})")
         self.N_frames = 0
@@ -323,17 +327,6 @@ class CoDec(EVC.CoDec):
                         ref_p = self._pad_to_blocks(ref, self.block_size)
                         mvs = self._motion_estimate(original_p, ref_p, self.block_size, self.search_range, self.mv_precision)
                         self._write_mvs(f"{encoded_fn}_mv.z", mvs)
-                        if self.adapt_qss:
-                            motion_entropy = self._motion_entropy(mvs)
-                            qss = max(1, int(round(self.base_QSS * self._qss_scale(motion_entropy))))
-                        else:
-                            motion_entropy = 0.0
-                            qss = self.base_QSS
-                        self._set_qss(qss)
-                        with open(f"{encoded_fn}_qss.txt", "w") as f:
-                            f.write(f"{qss}\n")
-                        if self.adapt_qss:
-                            logging.info(f"Frame {i}: motion entropy = {motion_entropy:.3f} bits, QSS = {qss}")
                         pred_p = self._motion_compensate(ref_p, mvs, self.block_size, self.mv_precision)
                         pred = pred_p[:original.shape[0], :original.shape[1]]
                         residue = original.astype(np.int16) - pred.astype(np.int16)
@@ -360,7 +353,62 @@ class CoDec(EVC.CoDec):
                         residue8 = np.clip(residue + 128, 0, 255).astype(np.uint8)
                         res_in = os.path.join(tmpdir, f"res_in_{i:04d}.png")
                         iio.imwrite(res_in, residue8)
-                        self.transform_codec.encode_fn(res_in, encoded_fn)
+                        if self.adapt_qss:
+                            motion_entropy = self._motion_entropy(mvs)
+                            q0 = max(1, int(round(self.base_QSS * self._qss_scale(motion_entropy))))
+                        else:
+                            motion_entropy = 0.0
+                            q0 = self.base_QSS
+                        side_bytes = os.path.getsize(f"{encoded_fn}_mv.z")
+                        if os.path.exists(f"{encoded_fn}_modes.z"):
+                            side_bytes += os.path.getsize(f"{encoded_fn}_modes.z")
+                        if self.rdo_qss:
+                            candidates = sorted({max(1, int(round(q0 * factor))) for factor in (0.75, 1.0, 1.25, 1.5)})
+                            best = None
+                            for cand_qss in candidates:
+                                self._set_qss(cand_qss)
+                                cand_prefix = os.path.join(tmpdir, f"cand_{i:04d}_{cand_qss}")
+                                self.transform_codec.encode_fn(res_in, cand_prefix)
+                                cand_dec = os.path.join(tmpdir, f"cand_dec_{i:04d}_{cand_qss}.png")
+                                self.transform_codec.decode_fn(cand_prefix, cand_dec)
+                                cand_rec = iio.imread(cand_dec).astype(np.int16)
+                                if cand_rec.ndim == 2:
+                                    cand_rec = cand_rec[:, :, np.newaxis]
+                                for by in range(blocks_y):
+                                    y0 = by * self.block_size
+                                    if y0 >= original.shape[0]:
+                                        continue
+                                    y1 = min(y0 + self.block_size, original.shape[0])
+                                    for bx in range(blocks_x):
+                                        x0 = bx * self.block_size
+                                        if x0 >= original.shape[1]:
+                                            continue
+                                        x1 = min(x0 + self.block_size, original.shape[1])
+                                        if modes[by, bx]:
+                                            cand_rec[y0:y1, x0:x1] = 128
+                                cand_recon = np.clip(pred.astype(np.int16) + (cand_rec - 128), 0, 255).astype(np.uint8)
+                                if cand_recon.shape[2] == 1:
+                                    cand_recon = cand_recon[:, :, 0]
+                                cand_rmse = float(np.sqrt(np.mean((original.astype(np.float64) - cand_recon.astype(np.float64)) ** 2)))
+                                cand_bytes = side_bytes + sum(os.path.getsize(p) for p in glob.glob(cand_prefix + "*"))
+                                cand_rate = cand_bytes * 8 / (original.shape[0] * original.shape[1])
+                                cand_j = cand_rate + cand_rmse
+                                logging.info(f"Frame {i}: RDO QSS={cand_qss} -> R={cand_rate:.4f} bpp, D={cand_rmse:.3f}, J={cand_j:.4f}")
+                                if best is None or cand_j < best[0]:
+                                    best = (cand_j, cand_qss, cand_prefix)
+                            _, qss, best_prefix = best
+                            for p in glob.glob(best_prefix + "*"):
+                                suffix = p[len(best_prefix):]
+                                shutil.move(p, encoded_fn + suffix)
+                        else:
+                            qss = q0
+                        self._set_qss(qss)
+                        with open(f"{encoded_fn}_qss.txt", "w") as f:
+                            f.write(f"{qss}\n")
+                        if self.adapt_qss:
+                            logging.info(f"Frame {i}: motion entropy = {motion_entropy:.3f} bits, QSS = {qss}")
+                        if not self.rdo_qss:
+                            self.transform_codec.encode_fn(res_in, encoded_fn)
                         res_dec = os.path.join(tmpdir, f"res_dec_{i:04d}.png")
                         self.transform_codec.decode_fn(encoded_fn, res_dec)
                         residue_rec = iio.imread(res_dec).astype(np.int16)

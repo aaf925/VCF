@@ -41,6 +41,7 @@ parser.parser_encode.add_argument("-N", "--number_of_frames", type=parser.int_or
 parser.parser_encode.add_argument("-G", "--GOP_size", type=parser.int_or_str, help="GOP size (default: 10). Only -G 1 is implemented so far", default=10)
 parser.parser_encode.add_argument("-M", "--block_size", type=parser.int_or_str, help="Motion block size (default: 16)", default=16)
 parser.parser_encode.add_argument("-S", "--search_range", type=parser.int_or_str, help="Motion search range (default: 8)", default=8)
+parser.parser_encode.add_argument("--mv_precision", type=int, choices=(1, 2), help="MV precision: 1 = integer, 2 = half-pixel (default: 2)", default=2)
 parser.parser_encode.add_argument("--enc_recon", type=str, help="Optional prefix to save the reconstructed frames of the encoder (validation)", default=None)
 
 parser.parser_decode.add_argument("-T", "--transform", type=str,
@@ -50,6 +51,7 @@ parser.parser_decode.add_argument("-N", "--number_of_frames", type=parser.int_or
 parser.parser_decode.add_argument("-G", "--GOP_size", type=parser.int_or_str, help="GOP size (default: 10). Only -G 1 is implemented so far", default=10)
 parser.parser_decode.add_argument("-M", "--block_size", type=parser.int_or_str, help="Motion block size (default: 16)", default=16)
 parser.parser_decode.add_argument("-S", "--search_range", type=parser.int_or_str, help="Motion search range (default: 8)", default=8)
+parser.parser_decode.add_argument("--mv_precision", type=int, choices=(1, 2), help="MV precision: 1 = integer, 2 = half-pixel (default: 2)", default=2)
 
 args = parser.parser.parse_known_args()[0]
 
@@ -81,7 +83,7 @@ remove_frame_files = EVC.remove_frame_files
 read_manifest = EVC.read_manifest
 write_manifest = EVC.write_manifest
 
-MANIFEST_REQUIRED_KEYS = ("N_frames", "height", "width", "transform", "file_extension", "GOP_size", "QSS")
+MANIFEST_REQUIRED_KEYS = ("N_frames", "height", "width", "transform", "file_extension", "GOP_size", "QSS", "mv_precision")
 
 class CoDec(EVC.CoDec):
 
@@ -98,6 +100,9 @@ class CoDec(EVC.CoDec):
         self.block_size = int(getattr(args, "block_size", 16))
         self.search_range = int(getattr(args, "search_range", 8))
         self.enc_recon = getattr(args, "enc_recon", None)
+        self.mv_precision = int(getattr(args, "mv_precision", 2))
+        if self.mv_precision not in (1, 2):
+            raise IPP_Error(f"The MV precision must be 1 or 2 (current value: {self.mv_precision})")
         self.base_QSS = max(1, int(round(float(getattr(args, "QSS", 32)))))
         self.adapt_qss = getattr(args, "quantizer", "deadzone") == "deadzone"
         if self.GOP_size < 1:
@@ -122,12 +127,25 @@ class CoDec(EVC.CoDec):
             return img[..., 0]
         return img
 
-    def _motion_estimate(self, current, reference, block_size, search_range):
+    def _upsample2(self, img):
+        height, width = img.shape[:2]
+        if img.ndim == 2:
+            return cv2.resize(img, (2 * width, 2 * height), interpolation=cv2.INTER_LINEAR)
+        if img.shape[2] == 1:
+            channel = cv2.resize(img[..., 0], (2 * width, 2 * height), interpolation=cv2.INTER_LINEAR)
+            return channel[:, :, np.newaxis]
+        return cv2.resize(img, (2 * width, 2 * height), interpolation=cv2.INTER_LINEAR)
+
+    def _motion_estimate(self, current, reference, block_size, search_range, precision):
         current_gray = self._to_gray(current).astype(np.int32)
         reference_gray = self._to_gray(reference).astype(np.int32)
         height, width = current_gray.shape
         blocks_y, blocks_x = height // block_size, width // block_size
         mvs = np.zeros((blocks_y, blocks_x, 2), dtype=np.int16)
+        reference_half = None
+        if precision == 2:
+            reference_half = cv2.resize(reference_gray.astype(np.float32),
+                                        (2 * width, 2 * height), interpolation=cv2.INTER_LINEAR)
         for by in range(blocks_y):
             y0 = by * block_size
             for bx in range(blocks_x):
@@ -148,19 +166,47 @@ class CoDec(EVC.CoDec):
                         if best_sad is None or sad < best_sad:
                             best_sad = sad
                             best = (dy, dx)
-                mvs[by, bx] = best
+                if precision == 2:
+                    best_half = (2 * best[0], 2 * best[1])
+                    best_sad_half = None
+                    for sy in (-1, 0, 1):
+                        for sx in (-1, 0, 1):
+                            dy2 = 2 * best[0] + sy
+                            dx2 = 2 * best[1] + sx
+                            yy = 2 * y0 + dy2
+                            xx = 2 * x0 + dx2
+                            if yy < 0 or yy + 2 * block_size > 2 * height:
+                                continue
+                            if xx < 0 or xx + 2 * block_size > 2 * width:
+                                continue
+                            candidate = reference_half[yy:yy + 2 * block_size:2,
+                                                       xx:xx + 2 * block_size:2]
+                            sad = np.abs(block - candidate).sum()
+                            if best_sad_half is None or sad < best_sad_half:
+                                best_sad_half = sad
+                                best_half = (dy2, dx2)
+                    mvs[by, bx] = best_half
+                else:
+                    mvs[by, bx] = best
         return mvs
 
-    def _motion_compensate(self, reference, mvs, block_size):
+    def _motion_compensate(self, reference, mvs, block_size, precision):
         height, width = reference.shape[:2]
         prediction = np.zeros_like(reference)
+        reference2 = self._upsample2(reference) if precision == 2 else None
         for by in range(mvs.shape[0]):
             y0 = by * block_size
             for bx in range(mvs.shape[1]):
                 x0 = bx * block_size
                 dy, dx = int(mvs[by, bx, 0]), int(mvs[by, bx, 1])
-                prediction[y0:y0 + block_size, x0:x0 + block_size] = reference[
-                    y0 + dy:y0 + dy + block_size, x0 + dx:x0 + dx + block_size]
+                if precision == 2:
+                    yy = max(0, min(2 * y0 + dy, 2 * height - 2 * block_size))
+                    xx = max(0, min(2 * x0 + dx, 2 * width - 2 * block_size))
+                    prediction[y0:y0 + block_size, x0:x0 + block_size] = reference2[
+                        yy:yy + 2 * block_size:2, xx:xx + 2 * block_size:2]
+                else:
+                    prediction[y0:y0 + block_size, x0:x0 + block_size] = reference[
+                        y0 + dy:y0 + dy + block_size, x0 + dx:x0 + dx + block_size]
         return prediction
 
     def _write_mvs(self, path, mvs):
@@ -264,7 +310,7 @@ class CoDec(EVC.CoDec):
                             ref = ref[:, :, np.newaxis]
                         original_p = self._pad_to_blocks(original, self.block_size)
                         ref_p = self._pad_to_blocks(ref, self.block_size)
-                        mvs = self._motion_estimate(original_p, ref_p, self.block_size, self.search_range)
+                        mvs = self._motion_estimate(original_p, ref_p, self.block_size, self.search_range, self.mv_precision)
                         self._write_mvs(f"{encoded_fn}_mv.z", mvs)
                         if self.adapt_qss:
                             motion_entropy = self._motion_entropy(mvs)
@@ -277,7 +323,7 @@ class CoDec(EVC.CoDec):
                             f.write(f"{qss}\n")
                         if self.adapt_qss:
                             logging.info(f"Frame {i}: motion entropy = {motion_entropy:.3f} bits, QSS = {qss}")
-                        pred_p = self._motion_compensate(ref_p, mvs, self.block_size)
+                        pred_p = self._motion_compensate(ref_p, mvs, self.block_size, self.mv_precision)
                         pred = pred_p[:original.shape[0], :original.shape[1]]
                         residue = original.astype(np.int16) - pred.astype(np.int16)
                         residue8 = np.clip(residue + 128, 0, 255).astype(np.uint8)
@@ -318,6 +364,7 @@ class CoDec(EVC.CoDec):
             "GOP_size": self.GOP_size,
             "block_size": self.block_size,
             "search_range": self.search_range,
+            "mv_precision": self.mv_precision,
             "QSS": self.base_QSS,
             "original": in_prefix,
             "total_output_bytes": self.total_output_size,
@@ -344,6 +391,8 @@ class CoDec(EVC.CoDec):
             raise IPP_Error(f"The sequence was encoded with -q {info['QSS']} but -q {self.base_QSS} is being used to decode it")
         if int(info["block_size"]) != self.block_size:
             raise IPP_Error(f"The sequence was encoded with -M {info['block_size']} but -M {self.block_size} is being used to decode it")
+        if int(info["mv_precision"]) != self.mv_precision:
+            raise IPP_Error(f"The sequence was encoded with --mv_precision {info['mv_precision']} but --mv_precision {self.mv_precision} is being used to decode it")
         if info["transform"] != self.args.transform:
             raise IPP_Error(f"The sequence was encoded with -T {info['transform']} but -T {self.args.transform} is being used to decode it")
         if info["file_extension"] != self.transform_codec.file_extension:
@@ -386,7 +435,7 @@ class CoDec(EVC.CoDec):
                             ref = ref[:, :, np.newaxis]
                         ref_p = self._pad_to_blocks(ref, self.block_size)
                         mvs = self._read_mvs(f"{encoded_fn}_mv.z", ref_p.shape[0], ref_p.shape[1], self.block_size)
-                        pred_p = self._motion_compensate(ref_p, mvs, self.block_size)
+                        pred_p = self._motion_compensate(ref_p, mvs, self.block_size, self.mv_precision)
                         pred = pred_p[:ref.shape[0], :ref.shape[1]]
                         recon = np.clip(pred.astype(np.int16) + (residue_rec - 128), 0, 255).astype(np.uint8)
                         if recon.shape[2] == 1:

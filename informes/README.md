@@ -15,7 +15,7 @@ Documentación de las sesiones del curso sobre VCF. Cada informe recoge:
 | 1 | Entropy Coding | [01_entropy_coding.md](01_entropy_coding.md) |
 | 2 | Quantization | [02_quantization.md](02_quantization.md) |
 | 3 | Color Transforms | [03_color_transforms.md](03_color_transforms.md) |
-| 4 | Spatial Transforms | pendiente |
+| 4 | Spatial Transforms | [04_spatial_transforms.md](04_spatial_transforms.md) |
 | 5 | Temporal Transforms | pendiente |
 | 6 | Code-stream Scalability | pendiente |
 | 7 | Perceptual Coding | pendiente |

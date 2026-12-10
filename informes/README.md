@@ -51,6 +51,7 @@ Mejores resultados en `mobile` (8 frames, 352x288):
 | IPP half-pel | 1.1340 | 14.8762 | 16.0102 |
 | IPP RDO QSS | 1.5579 | 12.5016 | 14.0595 |
 | IPP block RDO | 3.4284 | 8.9864 | 12.4148 |
+| IPP block RDO + RDO QSS | 5.3481 | 6.4778 | 11.8259 |
 | IPP IBP `-G 4` | 1.3009 | 14.9904 | 16.2913 |
 | IPP MCTF | 1.6298 | 15.7307 | 17.3605 |
 

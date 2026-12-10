@@ -131,6 +131,7 @@ Resultados con 8 frames de `mobile` (352x288, QSS base 32):
 | IPP + skip 8 | 1.1214 | 15.0645 | 16.1859 |
 | IPP + RDO QSS (`--rdo_qss`) | 1.5579 | 12.5016 | 14.0595 |
 | IPP + block RDO (`--block_rdo`) | 3.4284 | 8.9864 | 12.4148 |
+| IPP + block RDO + RDO QSS | 5.3481 | 6.4778 | 11.8259 |
 | IPP IBP `-G 4` | 1.3009 | 14.9904 | 16.2913 |
 | IPP IP `-G 4` | 1.3396 | 14.6842 | 16.0238 |
 | IPP IBP `-G 5` | 1.2870 | 15.1650 | 16.4520 |
@@ -171,7 +172,9 @@ Notas:
   no la tasa. Para un objetivo de tasa habría que fijar `-q` o ajustar lambda.
 - El block-RDO obtiene el mejor `J` (12.41), pero a tasa alta (3.43 bpp): elige
   ~360-380 bloques P y 14-34 I por frame. Usa zlib por bloque/frame; sustituirlo
-  por codificación aritmética debería bajar la tasa.
+  por codificación aritmética debería bajar la tasa. Combinado con búsqueda de
+  QSS (`--block_rdo --rdo_qss`) baja `J` a 11.83 (5.35 bpp, RMSE 6.48), usando
+  QSS más finos.
 - El esquema MCTF está implementado y mantiene el bucle cerrado; en `mobile`
   da 1.6298/15.7307, peor que el IP simple, porque el lifting introduce
   blur/movimiento en el low-pass y las MVs bidireccionales cuestan bits. Aun

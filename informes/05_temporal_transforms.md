@@ -88,29 +88,32 @@ Se implementó una primera versión de `IPP.py` (commits `5c51f8a` y `c37be72`):
 
 - Estructura GOP con `-G`, bloques `-M` y rango de búsqueda `-S`.
 - I-frames codificados como en III (mismo pipeline 2D).
-- P-frames: ME/MC por bloques sobre la luma y MVs enteros por búsqueda completa.
+- P-frames: ME/MC por bloques sobre la luma, búsqueda completa y MVs con
+  precisión configurable (`--mv_precision 1|2`; por defecto media precisión).
 - Predicción en bucle cerrado: el encoder reconstruye con el mismo residuo que
   usará el decoder.
 - Residuo con signo codificado con el pipeline 2D (offset 128).
 - MVs comprimidos con zlib en `<encoded>_NNNN_mv.z`, contabilizados en la tasa.
 - `-G 1` reproduce `III.py` exactamente (251 837 bytes, mismo Rate/RMSE).
 
-Resultados con 8 frames de `mobile` (352x288, QSS 32):
+Resultados con 8 frames de `mobile` (352x288, QSS base 32):
 
-| Códec | bpp | RMSE | J |
+| Configuración | bpp | RMSE | J |
 |---|---|---|---|
 | III | 2.4851 | 14.4220 | 16.9071 |
 | IPP MV=0 | 1.9515 | 14.6694 | 16.6210 |
-| IPP M=16, S=8 | 1.5036 | 14.1144 | 15.6180 |
-| IPP M=8, S=8 | 1.4847 | 13.9358 | 15.4205 |
+| IPP M=16, S=8, QSS fijo, MV entero | 1.5036 | 14.1144 | 15.6180 |
+| IPP M=8, S=8, QSS fijo, MV entero | 1.4847 | 13.9358 | 15.4205 |
+| IPP M=16, S=8, QSS adaptativo, MV entero | 1.3929 | 14.6739 | 16.0668 |
+| IPP M=16, S=8, QSS adaptativo, MV 1/2 píxel | 1.1340 | 14.8762 | 16.0102 |
 
-Curvas RD (IPP con `-G 8 -M 16 -S 8`):
+Curvas RD (IPP con `-G 8 -M 16 -S 8`, QSS adaptativo y MV a 1/2 píxel):
 
 | QSS | III bpp / RMSE | IPP bpp / RMSE |
 |---|---|---|
-| 32 | 2.4851 / 14.4220 | 1.5036 / 14.1144 |
-| 48 | 1.7323 / 35.6937 | 0.9205 / 33.5752 |
-| 64 | 1.2848 / 48.4872 | 0.6198 / 46.6605 |
+| 32 | 2.4851 / 14.4220 | 1.1340 / 14.8762 |
+| 48 | 1.7323 / 35.6937 | 0.6456 / 19.8157 |
+| 64 | 1.2848 / 48.4872 | 0.4163 / 24.0614 |
 
 IPP domina a III en los tres puntos válidos: menos tasa y menos distorsión.
 
@@ -127,10 +130,12 @@ Notas:
   (1704 -> 1909 bytes con M=16), así que se descartó.
 - QSS 16 produce índices fuera de `uint8` en la 2D-DCT actual y corrompe la
   imagen; para las curvas RD válidas se usaron QSS >= 32.
-- Pendiente: modos I/P/skip con RDO, ME subpíxel, procesado a nivel de frame
-  y MCTF/IBP. La tarea 4 de perceptual (QSS según la entropía local del
-  movimiento) ya está implementada sobre este `IPP.py` (ver informe de la
-  sesión 7).
+- Mejorar la predicción con ME subpíxel (`--mv_precision 2`) reduce la tasa un
+  18.6 % (1.3929 -> 1.1340 bpp) a cambio de +0.20 de RMSE, con bucle cerrado
+  verificado.
+- Pendiente: modos I/P/skip con RDO, procesado a nivel de frame y MCTF/IBP.
+  La tarea 4 de perceptual (QSS según la entropía local del movimiento) ya está
+  implementada sobre este `IPP.py` (ver informe de la sesión 7).
 
 ## To-Do de la sesión y estado
 

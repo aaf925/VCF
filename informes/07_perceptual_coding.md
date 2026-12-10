@@ -102,6 +102,7 @@ Resultados con `-G 8 -M 16 -S 8`, 8 frames (QSS base 32):
 |---|---|---|
 | IPP QSS fijo 32 | 1.5036 | 14.1144 |
 | IPP adaptativo (QSS 30-37) | 1.3929 | 14.6739 |
+| IPP adaptativo + MV 1/2 píxel | 1.1340 | 14.8762 |
 | IPP QSS fijo 36 | 1.1927 | 15.9551 |
 | IPP QSS fijo 40 | 1.0215 | 17.2137 |
 

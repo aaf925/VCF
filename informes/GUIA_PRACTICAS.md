@@ -288,6 +288,14 @@ Además están VP8/VP9, DNxHD y FFV1.
 | `informes/00_*.md` … `08_*.md` | Informes por sesión |
 | `informes/README.md` | Índice y resumen |
 
+## Notebooks de entrega
+
+- `notebooks/Proyecto_SM.ipynb`: notebook único con todo el proyecto.
+- `notebooks/Mejoras_Propuestas.ipynb`: cada mejora del To-Do con
+  antes/después y validación.
+
+Ambos están ejecutados con 0 errores.
+
 ## Anexo B — Reproducir lo principal
 
 ```bash

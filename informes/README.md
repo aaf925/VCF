@@ -11,6 +11,10 @@ Documentación de las sesiones del curso sobre VCF. Cada informe recoge:
 > [../notebooks/Proyecto_SM.ipynb](../notebooks/Proyecto_SM.ipynb). Ejecutado de
 > principio a fin con 0 errores.
 >
+> **Notebook de mejoras propuestas**:
+> [../notebooks/Mejoras_Propuestas.ipynb](../notebooks/Mejoras_Propuestas.ipynb).
+> Cada mejora del To-Do con antes/después y validación, ejecutado con 0 errores.
+>
 > **Guía de conjunto**: [GUIA_PRACTICAS.md](GUIA_PRACTICAS.md) explica cada
 > práctica, qué se pide, qué se implementó y cómo reproducirla.
 >

@@ -82,6 +82,55 @@ mejor con PNG, porque PNG ya explota la redundancia espacial y el residuo es
 ruidoso. La predicción temporal solo compensa cuando el residuo se cuantiza
 (compresión con pérdida), como en un codec híbrido.
 
+## Implementación propia: `IPP.py` (parcial)
+
+Se implementó una primera versión de `IPP.py` (commits `5c51f8a` y `c37be72`):
+
+- Estructura GOP con `-G`, bloques `-M` y rango de búsqueda `-S`.
+- I-frames codificados como en III (mismo pipeline 2D).
+- P-frames: ME/MC por bloques sobre la luma y MVs enteros por búsqueda completa.
+- Predicción en bucle cerrado: el encoder reconstruye con el mismo residuo que
+  usará el decoder.
+- Residuo con signo codificado con el pipeline 2D (offset 128).
+- MVs comprimidos con zlib en `<encoded>_NNNN_mv.z`, contabilizados en la tasa.
+- `-G 1` reproduce `III.py` exactamente (251 837 bytes, mismo Rate/RMSE).
+
+Resultados con 8 frames de `mobile` (352x288, QSS 32):
+
+| Códec | bpp | RMSE | J |
+|---|---|---|---|
+| III | 2.4851 | 14.4220 | 16.9071 |
+| IPP MV=0 | 1.9515 | 14.6694 | 16.6210 |
+| IPP M=16, S=8 | 1.5036 | 14.1144 | 15.6180 |
+| IPP M=8, S=8 | 1.4847 | 13.9358 | 15.4205 |
+
+Curvas RD (IPP con `-G 8 -M 16 -S 8`):
+
+| QSS | III bpp / RMSE | IPP bpp / RMSE |
+|---|---|---|
+| 32 | 2.4851 / 14.4220 | 1.5036 / 14.1144 |
+| 48 | 1.7323 / 35.6937 | 0.9205 / 33.5752 |
+| 64 | 1.2848 / 48.4872 | 0.6198 / 46.6605 |
+
+IPP domina a III en los tres puntos válidos: menos tasa y menos distorsión.
+
+Validaciones:
+
+- `-G 1` == III: mismos bytes y mismo Rate/RMSE.
+- Bucle cerrado: encoder recon == decoder (maxdiff 0) en los 8 frames.
+- Secuencia estática (8 copias del mismo frame): 0.3770 bpp totales y
+  RMSE 14.17; los P-frames salen casi a tasa cero.
+
+Notas:
+
+- La predicción de MVs por mediana + zlib empeoró el side info
+  (1704 -> 1909 bytes con M=16), así que se descartó.
+- QSS 16 produce índices fuera de `uint8` en la 2D-DCT actual y corrompe la
+  imagen; para las curvas RD válidas se usaron QSS >= 32.
+- Pendiente: modos I/P/skip con RDO, ME subpíxel, procesado a nivel de frame,
+  MCTF/IBP y la tarea 4 de perceptual (QSS según la entropía local del
+  movimiento).
+
 ## To-Do de la sesión y estado
 
 Los 5 puntos de la página se refieren a `IPP_DCT`/`MCTF`:
@@ -94,14 +143,12 @@ Los 5 puntos de la página se refieren a `IPP_DCT`/`MCTF`:
 4. En MCTF, usar en el codificador las mismas referencias que el decodificador.
 5. Codec "IBP..." con más de una referencia.
 
-Estado: no aplicables directamente porque el código al que se refieren ya no
-está en el repositorio. El camino actual es el de `TODO.md` (`IPP.py`), que
-incluye GOP, ME/MC por bloques, bucle cerrado, residuo con signo, RDO y
-señalización de MVs/modos. La validación exigida es:
-
-- `IPP.py -G 1` debe coincidir con `III.py`.
-- Una secuencia estática debe dar P-frames casi a tasa cero.
-- Las curvas RD de IPP deben superar a las de III.
+Estado: el To-Do original apunta a `IPP_DCT`/`MCTF`, ya retirados del
+repositorio. Siguiendo `TODO.md` se ha implementado una primera versión de
+`IPP.py` con GOP, ME/MC, bucle cerrado, residuo con signo y señalización de
+MVs, que cumple las tres validaciones básicas (G=1 == III, secuencia estática
+y curvas RD mejores que III). Quedan pendientes los puntos 1 (modos/RDO),
+2 (subpíxel), 3 (procesado a nivel de frame), 4 (MCTF) y 5 (esquema IBP).
 
 ## Comandos usados
 

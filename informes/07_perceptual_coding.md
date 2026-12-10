@@ -85,13 +85,34 @@ barata porque el HVS es menos sensible a las frecuencias diagonales.
 
 ### Tarea 4 (10 pts): QSS adaptado a la entropía local de los vectores de movimiento
 
-No implementada. Requiere un codec de vídeo con compensación de movimiento que
-no existe en el `main` actual: `IPP_DCT.py` fue retirado y `MCTF.ipynb` no
-está en el repositorio. El camino actual es implementar `IPP.py` según
-`TODO.md` (GOP, ME/MC por bloques, bucle cerrado, RDO). Una vez exista, la idea
-es estimar la entropía local del campo de movimiento y aumentar el QSS en las
-zonas de movimiento complejo (donde el enmascaramiento temporal oculta más el
-ruido de cuantización).
+Implementada en `IPP.py`:
+
+- Para cada P-frame se calcula la entropía local media del campo de MVs
+  (ventanas 3x3 de bloques), en bits.
+- Se mapea a un factor de QSS `s = 0.5 + 1.5 * min(H / log2(9), 1)` y el QSS
+  del residuo pasa a `round(base_QSS * s)`.
+- El QSS de cada P-frame se señaliza en `<encoded>_NNNN_qss.txt` (cuenta en la
+  tasa); los I-frames usan el QSS base.
+- Mayor entropía de movimiento (textura/movimiento complejo) implica QSS mayor
+  (más compresión), apoyándose en el enmascaramiento temporal.
+
+Resultados con `-G 8 -M 16 -S 8`, 8 frames (QSS base 32):
+
+| Configuración | bpp | RMSE |
+|---|---|---|
+| IPP QSS fijo 32 | 1.5036 | 14.1144 |
+| IPP adaptativo (QSS 30-37) | 1.3929 | 14.6739 |
+| IPP QSS fijo 36 | 1.1927 | 15.9551 |
+| IPP QSS fijo 40 | 1.0215 | 17.2137 |
+
+QSS por frame y entropía: 0.96→30, 1.22→34, 1.21→34, 1.26→35, 1.29→36,
+1.33→36, 1.39→37.
+
+A igual tasa: interpolando la curva de QSS fijo, a ~1.39 bpp el QSS uniforme
+daría RMSE ≈14.77, mientras que el adaptativo consigue 14.67. Es decir,
+adaptar el QSS mejora ligeramente la RD a igual tasa y concentra la pérdida en
+las zonas de movimiento complejo, donde el enmascaramiento temporal la hace
+menos visible. `-G 1` sigue siendo idéntico a III.
 
 ## Resumen de puntos
 
@@ -100,7 +121,7 @@ ruido de cuantización).
 | 1. QSS por subbanda de color | 5 | Implementada y medida |
 | 2. Submuestreo de croma | 5 | Implementada y medida |
 | 3. QSS en HH de la DWT | 3 | Implementada y medida |
-| 4. QSS según movimiento | 10 | Pendiente (requiere IPP.py) |
+| 4. QSS según movimiento | 10 | Implementada y medida |
 
 ## Observaciones
 
@@ -109,8 +130,9 @@ ruido de cuantización).
 - El submuestreo de croma solo compensa cuando el QSS no es ya muy grande.
 - Aumentar el QSS de HH en la DWT es una ganancia casi gratuita en RD
   perceptual.
-- La tarea de mayor peso (10 pts) está bloqueada por la ausencia del codec de
-  vídeo; conviene abordarla junto con `IPP.py` de la sesión 5.
+- La tarea de mayor peso (10 pts) se ha implementado sobre `IPP.py`: adaptar
+  el QSS a la entropía local del movimiento mejora ligeramente la RD a igual
+  tasa y concentra el error donde el enmascaramiento temporal lo oculta.
 
 ## Comandos usados
 
@@ -131,4 +153,8 @@ python RDE.py -c /c/tmp/encoded.tif
 python 2D-DWT.py encode --hh_qss_scale 2
 python 2D-DWT.py decode --hh_qss_scale 2
 python RDE.py
+
+# Tarea 4 (IPP con QSS adaptado al movimiento)
+python IPP.py encode -G 8 -N 8 -M 16 -S 8 -q 32 -e /tmp/enc
+python IPP.py decode -G 8 -M 16 -q 32 -e /tmp/enc -d /tmp/dec
 ```

@@ -127,9 +127,10 @@ Notas:
   (1704 -> 1909 bytes con M=16), así que se descartó.
 - QSS 16 produce índices fuera de `uint8` en la 2D-DCT actual y corrompe la
   imagen; para las curvas RD válidas se usaron QSS >= 32.
-- Pendiente: modos I/P/skip con RDO, ME subpíxel, procesado a nivel de frame,
-  MCTF/IBP y la tarea 4 de perceptual (QSS según la entropía local del
-  movimiento).
+- Pendiente: modos I/P/skip con RDO, ME subpíxel, procesado a nivel de frame
+  y MCTF/IBP. La tarea 4 de perceptual (QSS según la entropía local del
+  movimiento) ya está implementada sobre este `IPP.py` (ver informe de la
+  sesión 7).
 
 ## To-Do de la sesión y estado
 

@@ -7,6 +7,9 @@ Documentación de las sesiones del curso sobre VCF. Cada informe recoge:
 - Resultados medidos (bits/píxel, RMSE, tiempos).
 - Observaciones e incidencias.
 
+> **Guía de conjunto**: [GUIA_PRACTICAS.md](GUIA_PRACTICAS.md) explica cada
+> práctica, qué se pide, qué se implementó y cómo reproducirla.
+
 ## Índice
 
 | Sesión | Tema | Informe |

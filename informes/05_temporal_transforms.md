@@ -97,6 +97,9 @@ Se implementó una primera versión de `IPP.py` (commits `5c51f8a` y `c37be72`):
 - Modo skip opcional (`--skip_threshold`): si el error medio de predicción de
   un bloque no supera el umbral, no se codifica su residuo y el mapa de modos
   se guarda en `<encoded>_NNNN_modes.z` (solo si hay algún bloque skip).
+- RDO de QSS por frame (`--rdo_qss`): se prueban varios QSS alrededor del
+  adaptativo, se codifica cada candidato de verdad, se miden sus bits y su
+  RMSE, y se elige el de menor `J = R + D`.
 - `-G 1` reproduce `III.py` exactamente (251 837 bytes, mismo Rate/RMSE).
 
 Resultados con 8 frames de `mobile` (352x288, QSS base 32):
@@ -112,6 +115,7 @@ Resultados con 8 frames de `mobile` (352x288, QSS base 32):
 | IPP + skip 0 (solo exactos) | 1.1340 | 14.8762 | 16.0102 |
 | IPP + skip 4 | 1.1357 | 14.8766 | 16.0123 |
 | IPP + skip 8 | 1.1214 | 15.0645 | 16.1859 |
+| IPP + RDO QSS (`--rdo_qss`) | 1.5579 | 12.5016 | 14.0595 |
 
 Curvas RD (IPP con `-G 8 -M 16 -S 8`, QSS adaptativo y MV a 1/2 píxel):
 
@@ -142,6 +146,9 @@ Notas:
 - El modo skip no mejora J en `mobile`: un umbral que ahorra bits (8) sube el
   RMSE más de lo que baja la tasa. Su utilidad está en contenido casi estático
   (bloques sin error de predicción), donde evita codificar residuo nulo.
+- El RDO de QSS baja `J` de 16.01 a 14.06, pero a costa de subir la tasa a
+  1.56 bpp y usar QSS más finos (26-28): optimiza `J = R + D` con lambda = 1,
+  no la tasa. Para un objetivo de tasa habría que fijar `-q` o ajustar lambda.
 - Pendiente: selección I/P con bits reales por bloque (RDO), MCTF e IBP.
   La tarea 4 de perceptual (QSS según la entropía local del movimiento) ya está
   implementada sobre este `IPP.py` (ver informe de la sesión 7).

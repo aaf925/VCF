@@ -100,6 +100,11 @@ Se implementó una primera versión de `IPP.py` (commits `5c51f8a` y `c37be72`):
 - RDO de QSS por frame (`--rdo_qss`): se prueban varios QSS alrededor del
   adaptativo, se codifica cada candidato de verdad, se miden sus bits y su
   RMSE, y se elige el de menor `J = R + D`.
+- Codificación por bloques (`--block_rdo`): para cada bloque de un P-frame se
+  calculan candidatos I, P y skip con DCT + cuantización + zlib, y se elige el
+  de menor `J` usando los **bits reales** del bloque. Se guardan modos, MVs,
+  QSS y un único stream zlib por frame con los coeficientes (`int8` cuando
+  caben).
 - `-G 1` reproduce `III.py` exactamente (251 837 bytes, mismo Rate/RMSE).
 
 Resultados con 8 frames de `mobile` (352x288, QSS base 32):
@@ -116,6 +121,7 @@ Resultados con 8 frames de `mobile` (352x288, QSS base 32):
 | IPP + skip 4 | 1.1357 | 14.8766 | 16.0123 |
 | IPP + skip 8 | 1.1214 | 15.0645 | 16.1859 |
 | IPP + RDO QSS (`--rdo_qss`) | 1.5579 | 12.5016 | 14.0595 |
+| IPP + block RDO (`--block_rdo`) | 3.4284 | 8.9864 | 12.4148 |
 
 Curvas RD (IPP con `-G 8 -M 16 -S 8`, QSS adaptativo y MV a 1/2 píxel):
 
@@ -149,7 +155,10 @@ Notas:
 - El RDO de QSS baja `J` de 16.01 a 14.06, pero a costa de subir la tasa a
   1.56 bpp y usar QSS más finos (26-28): optimiza `J = R + D` con lambda = 1,
   no la tasa. Para un objetivo de tasa habría que fijar `-q` o ajustar lambda.
-- Pendiente: selección I/P con bits reales por bloque (RDO), MCTF e IBP.
+- El block-RDO obtiene el mejor `J` (12.41), pero a tasa alta (3.43 bpp): elige
+  ~360-380 bloques P y 14-34 I por frame. Usa zlib por bloque/frame; sustituirlo
+  por codificación aritmética debería bajar la tasa.
+- Pendiente: MCTF e IBP (reordenación de frames y dos referencias).
   La tarea 4 de perceptual (QSS según la entropía local del movimiento) ya está
   implementada sobre este `IPP.py` (ver informe de la sesión 7).
 

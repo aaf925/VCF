@@ -18,7 +18,7 @@ Documentación de las sesiones del curso sobre VCF. Cada informe recoge:
 | 4 | Spatial Transforms | [04_spatial_transforms.md](04_spatial_transforms.md) |
 | 5 | Temporal Transforms | [05_temporal_transforms.md](05_temporal_transforms.md) |
 | 6 | Code-stream Scalability | [06_data_scalability.md](06_data_scalability.md) |
-| 7 | Perceptual Coding | pendiente |
+| 7 | Perceptual Coding | [07_perceptual_coding.md](07_perceptual_coding.md) |
 | 8 | Standards | pendiente |
 
 ## Entorno de medida

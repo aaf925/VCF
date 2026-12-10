@@ -26,6 +26,7 @@ import shutil
 import logging
 import numpy as np
 import cv2
+from scipy.fft import dctn, idctn
 import main
 import parser
 import video_coding as EVC
@@ -45,6 +46,7 @@ parser.parser_encode.add_argument("-S", "--search_range", type=parser.int_or_str
 parser.parser_encode.add_argument("--mv_precision", type=int, choices=(1, 2), help="MV precision: 1 = integer, 2 = half-pixel (default: 2)", default=2)
 parser.parser_encode.add_argument("--skip_threshold", type=float, help="Skip a P block if the mean absolute prediction error is <= this value (default: 0.0)", default=0.0)
 parser.parser_encode.add_argument("--rdo_qss", action="store_true", help="Choose the QSS of each P-frame minimizing J = R + D with the actual code-stream size (default: disabled)", default=False)
+parser.parser_encode.add_argument("--block_rdo", action="store_true", help="Code P-frames block by block (I/P/skip) with independent entropy coding and actual bits (default: disabled)", default=False)
 parser.parser_encode.add_argument("--enc_recon", type=str, help="Optional prefix to save the reconstructed frames of the encoder (validation)", default=None)
 
 parser.parser_decode.add_argument("-T", "--transform", type=str,
@@ -86,7 +88,7 @@ remove_frame_files = EVC.remove_frame_files
 read_manifest = EVC.read_manifest
 write_manifest = EVC.write_manifest
 
-MANIFEST_REQUIRED_KEYS = ("N_frames", "height", "width", "transform", "file_extension", "GOP_size", "QSS", "mv_precision")
+MANIFEST_REQUIRED_KEYS = ("N_frames", "height", "width", "transform", "file_extension", "GOP_size", "QSS", "mv_precision", "block_rdo")
 
 class CoDec(EVC.CoDec):
 
@@ -108,6 +110,7 @@ class CoDec(EVC.CoDec):
             raise IPP_Error(f"The MV precision must be 1 or 2 (current value: {self.mv_precision})")
         self.skip_threshold = float(getattr(args, "skip_threshold", 0.0))
         self.rdo_qss = bool(getattr(args, "rdo_qss", False))
+        self.block_rdo = bool(getattr(args, "block_rdo", False))
         self.base_QSS = max(1, int(round(float(getattr(args, "QSS", 32)))))
         self.adapt_qss = getattr(args, "quantizer", "deadzone") == "deadzone"
         self.rdo_qss = self.rdo_qss and self.adapt_qss
@@ -260,6 +263,111 @@ class CoDec(EVC.CoDec):
         h_max = math.log2(9.0)
         return 0.5 + 1.5 * min(motion_entropy / h_max, 1.0)
 
+    def _block_dct(self, block):
+        return dctn(block, axes=(0, 1), norm="ortho")
+
+    def _block_idct(self, coef):
+        return idctn(coef, axes=(0, 1), norm="ortho")
+
+    def _encode_block_payload(self, residual, qss):
+        coef = self._block_dct(residual.astype(np.float64))
+        indexes = np.round(coef / qss).astype(np.int16)
+        if indexes.size and np.max(np.abs(indexes)) > 127:
+            payload = b"\x02" + zlib.compress(indexes.astype(np.int16).tobytes())
+        else:
+            payload = b"\x01" + zlib.compress(indexes.astype(np.int8).tobytes())
+        recon = self._block_idct(indexes.astype(np.float64) * qss)
+        return payload, indexes, recon
+
+    def _block_rmse(self, a, b):
+        return float(np.sqrt(np.mean((a.astype(np.float64) - b.astype(np.float64)) ** 2)))
+
+    def _encode_p_frame_blocks(self, original_p, original, reference, mvs, qss, encoded_fn):
+        height_p, width_p, channels = original_p.shape
+        height, width = original.shape[:2]
+        blocks_y = height_p // self.block_size
+        blocks_x = width_p // self.block_size
+        block_pixels = self.block_size * self.block_size * channels
+        prediction = self._motion_compensate(reference, mvs, self.block_size, self.mv_precision)
+        modes = np.zeros((blocks_y, blocks_x), dtype=np.uint8)
+        chosen_indexes = np.zeros((blocks_y, blocks_x, self.block_size, self.block_size, channels), dtype=np.int16)
+        recon_p = np.zeros(original_p.shape, dtype=np.float64)
+        for by in range(blocks_y):
+            y0 = by * self.block_size
+            for bx in range(blocks_x):
+                x0 = bx * self.block_size
+                orig = original_p[y0:y0 + self.block_size, x0:x0 + self.block_size]
+                pred = prediction[y0:y0 + self.block_size, x0:x0 + self.block_size]
+                orig_f = orig.astype(np.float64)
+                pred_f = pred.astype(np.float64)
+                payload_p, indexes_p, rec_p = self._encode_block_payload(orig_f - pred_f, qss)
+                recon_p_block = pred_f + rec_p
+                j_p = (32 + 8 * len(payload_p)) / block_pixels + self._block_rmse(orig, recon_p_block)
+                payload_i, indexes_i, rec_i = self._encode_block_payload(orig_f - 128.0, qss)
+                recon_i_block = 128.0 + rec_i
+                j_i = (32 + 8 * len(payload_i)) / block_pixels + self._block_rmse(orig, recon_i_block)
+                j_skip = self._block_rmse(orig, pred)
+                skip_error = np.abs(orig.astype(np.int16) - pred.astype(np.int16)).mean()
+                choices = [
+                    (j_p, 0, indexes_p, recon_p_block),
+                    (j_i, 1, indexes_i, recon_i_block),
+                ]
+                if skip_error <= self.skip_threshold:
+                    choices.append((j_skip, 2, np.zeros_like(indexes_p), pred))
+                _, mode, indexes, block = min(choices, key=lambda item: item[0])
+                modes[by, bx] = mode
+                chosen_indexes[by, bx] = indexes
+                recon_p[y0:y0 + self.block_size, x0:x0 + self.block_size] = block
+        mvs_out = mvs.copy()
+        mvs_out[modes == 1] = 0
+        self._write_mvs(f"{encoded_fn}_mv.z", mvs_out)
+        self._write_modes(f"{encoded_fn}_modes.z", modes)
+        with open(f"{encoded_fn}_qss.txt", "w") as f:
+            f.write(f"{qss}\n")
+        if chosen_indexes.size and np.max(np.abs(chosen_indexes)) > 127:
+            dtype_flag, payload = 2, chosen_indexes.astype(np.int16).tobytes()
+        else:
+            dtype_flag, payload = 1, chosen_indexes.astype(np.int8).tobytes()
+        with open(f"{encoded_fn}_blocks.z", "wb") as f:
+            f.write(bytes([dtype_flag]) + zlib.compress(payload))
+        recon_p = np.clip(recon_p, 0, 255).astype(np.uint8)
+        return recon_p[:height, :width]
+
+    def _decode_p_frame_blocks(self, reference, height, width, encoded_fn):
+        if reference.ndim == 2:
+            reference = reference[:, :, np.newaxis]
+        reference_p = self._pad_to_blocks(reference, self.block_size)
+        height_p, width_p, channels = reference_p.shape
+        blocks_y = height_p // self.block_size
+        blocks_x = width_p // self.block_size
+        modes = self._read_modes(f"{encoded_fn}_modes.z", blocks_y, blocks_x)
+        mvs = self._read_mvs(f"{encoded_fn}_mv.z", height_p, width_p, self.block_size)
+        with open(f"{encoded_fn}_qss.txt", "r") as f:
+            qss = int(f.read().strip())
+        prediction = self._motion_compensate(reference_p, mvs, self.block_size, self.mv_precision)
+        recon_p = np.zeros(reference_p.shape, dtype=np.float64)
+        with open(f"{encoded_fn}_blocks.z", "rb") as f:
+            raw = f.read()
+        dtype_flag = raw[0]
+        dtype = np.int8 if dtype_flag == 1 else np.int16
+        blocks = np.frombuffer(zlib.decompress(raw[1:]), dtype=dtype).reshape(
+            blocks_y, blocks_x, self.block_size, self.block_size, channels)
+        for by in range(blocks_y):
+            y0 = by * self.block_size
+            for bx in range(blocks_x):
+                x0 = bx * self.block_size
+                mode = int(modes[by, bx])
+                residual = self._block_idct(blocks[by, bx].astype(np.float64) * qss)
+                if mode == 0:
+                    recon = prediction[y0:y0 + self.block_size, x0:x0 + self.block_size] + residual
+                elif mode == 1:
+                    recon = 128.0 + residual
+                else:
+                    recon = prediction[y0:y0 + self.block_size, x0:x0 + self.block_size]
+                recon_p[y0:y0 + self.block_size, x0:x0 + self.block_size] = recon
+        recon_p = np.clip(recon_p, 0, 255).astype(np.uint8)
+        return recon_p[:height, :width]
+
     def encode(self):
         logging.debug("trace")
         in_prefix = EVC.sequence_prefix(self.args.original)
@@ -326,6 +434,18 @@ class CoDec(EVC.CoDec):
                         original_p = self._pad_to_blocks(original, self.block_size)
                         ref_p = self._pad_to_blocks(ref, self.block_size)
                         mvs = self._motion_estimate(original_p, ref_p, self.block_size, self.search_range, self.mv_precision)
+                        if self.adapt_qss:
+                            motion_entropy = self._motion_entropy(mvs)
+                            q0 = max(1, int(round(self.base_QSS * self._qss_scale(motion_entropy))))
+                        else:
+                            motion_entropy = 0.0
+                            q0 = self.base_QSS
+                        if self.block_rdo:
+                            recon = self._encode_p_frame_blocks(original_p, original, ref_p, mvs, q0, encoded_fn)
+                            if self.enc_recon is not None:
+                                iio.imwrite(frame_name(self.enc_recon, i) + ".png", recon)
+                            reference = recon
+                            continue
                         self._write_mvs(f"{encoded_fn}_mv.z", mvs)
                         pred_p = self._motion_compensate(ref_p, mvs, self.block_size, self.mv_precision)
                         pred = pred_p[:original.shape[0], :original.shape[1]]
@@ -353,12 +473,6 @@ class CoDec(EVC.CoDec):
                         residue8 = np.clip(residue + 128, 0, 255).astype(np.uint8)
                         res_in = os.path.join(tmpdir, f"res_in_{i:04d}.png")
                         iio.imwrite(res_in, residue8)
-                        if self.adapt_qss:
-                            motion_entropy = self._motion_entropy(mvs)
-                            q0 = max(1, int(round(self.base_QSS * self._qss_scale(motion_entropy))))
-                        else:
-                            motion_entropy = 0.0
-                            q0 = self.base_QSS
                         side_bytes = os.path.getsize(f"{encoded_fn}_mv.z")
                         if os.path.exists(f"{encoded_fn}_modes.z"):
                             side_bytes += os.path.getsize(f"{encoded_fn}_modes.z")
@@ -456,6 +570,7 @@ class CoDec(EVC.CoDec):
             "block_size": self.block_size,
             "search_range": self.search_range,
             "mv_precision": self.mv_precision,
+            "block_rdo": int(self.block_rdo),
             "QSS": self.base_QSS,
             "original": in_prefix,
             "total_output_bytes": self.total_output_size,
@@ -484,6 +599,7 @@ class CoDec(EVC.CoDec):
             raise IPP_Error(f"The sequence was encoded with -M {info['block_size']} but -M {self.block_size} is being used to decode it")
         if int(info["mv_precision"]) != self.mv_precision:
             raise IPP_Error(f"The sequence was encoded with --mv_precision {info['mv_precision']} but --mv_precision {self.mv_precision} is being used to decode it")
+        self.block_rdo = int(info["block_rdo"]) == 1
         if info["transform"] != self.args.transform:
             raise IPP_Error(f"The sequence was encoded with -T {info['transform']} but -T {self.args.transform} is being used to decode it")
         if info["file_extension"] != self.transform_codec.file_extension:
@@ -494,6 +610,8 @@ class CoDec(EVC.CoDec):
         expected = list(range(N_frames))
         missing = [i for i in expected
                    if not any(p.endswith(info["file_extension"]) for p in frames.get(i, []))]
+        if self.block_rdo:
+            missing = [i for i in expected if i not in frames]
         if missing:
             raise IPP_Error(f"Encoded frames {missing} not found (prefix {self.encoded_prefix}_)")
         extra = [i for i in found if i >= N_frames]
@@ -513,6 +631,12 @@ class CoDec(EVC.CoDec):
                         self.transform_codec.decode_fn(encoded_fn, decoded_fn)
                         reference = iio.imread(decoded_fn)
                     else:
+                        if self.block_rdo:
+                            logging.info(f"Decoding frame {i} ({encoded_fn}*) as P (block RDO) into {decoded_fn}")
+                            recon = self._decode_p_frame_blocks(reference, height, width, encoded_fn)
+                            iio.imwrite(decoded_fn, recon)
+                            reference = recon
+                            continue
                         logging.info(f"Decoding frame {i} ({encoded_fn}*) as P (ME/MC) into {decoded_fn}")
                         with open(f"{encoded_fn}_qss.txt", "r") as f:
                             self._set_qss(int(f.read().strip()))

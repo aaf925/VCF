@@ -16,7 +16,7 @@ Documentación de las sesiones del curso sobre VCF. Cada informe recoge:
 | 2 | Quantization | [02_quantization.md](02_quantization.md) |
 | 3 | Color Transforms | [03_color_transforms.md](03_color_transforms.md) |
 | 4 | Spatial Transforms | [04_spatial_transforms.md](04_spatial_transforms.md) |
-| 5 | Temporal Transforms | pendiente |
+| 5 | Temporal Transforms | [05_temporal_transforms.md](05_temporal_transforms.md) |
 | 6 | Code-stream Scalability | pendiente |
 | 7 | Perceptual Coding | pendiente |
 | 8 | Standards | pendiente |

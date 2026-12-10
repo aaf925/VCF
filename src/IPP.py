@@ -47,6 +47,7 @@ parser.parser_encode.add_argument("--mv_precision", type=int, choices=(1, 2), he
 parser.parser_encode.add_argument("--skip_threshold", type=float, help="Skip a P block if the mean absolute prediction error is <= this value (default: 0.0)", default=0.0)
 parser.parser_encode.add_argument("--rdo_qss", action="store_true", help="Choose the QSS of each P-frame minimizing J = R + D with the actual code-stream size (default: disabled)", default=False)
 parser.parser_encode.add_argument("--block_rdo", action="store_true", help="Code P-frames block by block (I/P/skip) with independent entropy coding and actual bits (default: disabled)", default=False)
+parser.parser_encode.add_argument("--ibp", action="store_true", help="Use an IBP... GOP structure with bidirectional B-frames (default: disabled)", default=False)
 parser.parser_encode.add_argument("--enc_recon", type=str, help="Optional prefix to save the reconstructed frames of the encoder (validation)", default=None)
 
 parser.parser_decode.add_argument("-T", "--transform", type=str,
@@ -57,6 +58,7 @@ parser.parser_decode.add_argument("-G", "--GOP_size", type=parser.int_or_str, he
 parser.parser_decode.add_argument("-M", "--block_size", type=parser.int_or_str, help="Motion block size (default: 16)", default=16)
 parser.parser_decode.add_argument("-S", "--search_range", type=parser.int_or_str, help="Motion search range (default: 8)", default=8)
 parser.parser_decode.add_argument("--mv_precision", type=int, choices=(1, 2), help="MV precision: 1 = integer, 2 = half-pixel (default: 2)", default=2)
+parser.parser_decode.add_argument("--ibp", action="store_true", help="The code-stream uses an IBP... GOP structure (default: disabled)", default=False)
 
 args = parser.parser.parse_known_args()[0]
 
@@ -88,7 +90,7 @@ remove_frame_files = EVC.remove_frame_files
 read_manifest = EVC.read_manifest
 write_manifest = EVC.write_manifest
 
-MANIFEST_REQUIRED_KEYS = ("N_frames", "height", "width", "transform", "file_extension", "GOP_size", "QSS", "mv_precision", "block_rdo")
+MANIFEST_REQUIRED_KEYS = ("N_frames", "height", "width", "transform", "file_extension", "GOP_size", "QSS", "mv_precision", "block_rdo", "ibp")
 
 class CoDec(EVC.CoDec):
 
@@ -111,6 +113,9 @@ class CoDec(EVC.CoDec):
         self.skip_threshold = float(getattr(args, "skip_threshold", 0.0))
         self.rdo_qss = bool(getattr(args, "rdo_qss", False))
         self.block_rdo = bool(getattr(args, "block_rdo", False))
+        self.ibp = bool(getattr(args, "ibp", False))
+        if self.block_rdo and self.ibp:
+            raise IPP_Error("--block_rdo and --ibp cannot be used together")
         self.base_QSS = max(1, int(round(float(getattr(args, "QSS", 32)))))
         self.adapt_qss = getattr(args, "quantizer", "deadzone") == "deadzone"
         self.rdo_qss = self.rdo_qss and self.adapt_qss
@@ -368,7 +373,218 @@ class CoDec(EVC.CoDec):
         recon_p = np.clip(recon_p, 0, 255).astype(np.uint8)
         return recon_p[:height, :width]
 
+    def _encode_residual(self, original, prediction, encoded_fn, qss, tmpdir, tag):
+        residue = original.astype(np.float64) - prediction.astype(np.float64)
+        residue8 = np.clip(residue + 128, 0, 255).astype(np.uint8)
+        res_in = os.path.join(tmpdir, f"res_{tag}.png")
+        iio.imwrite(res_in, residue8)
+        self._set_qss(qss)
+        self.transform_codec.encode_fn(res_in, encoded_fn)
+        res_dec = os.path.join(tmpdir, f"resdec_{tag}.png")
+        self.transform_codec.decode_fn(encoded_fn, res_dec)
+        residue_rec = iio.imread(res_dec).astype(np.float64)
+        if residue_rec.ndim == 2:
+            residue_rec = residue_rec[:, :, np.newaxis]
+        recon = np.clip(prediction.astype(np.float64) + (residue_rec - 128), 0, 255).astype(np.uint8)
+        if recon.shape[2] == 1:
+            recon = recon[:, :, 0]
+        return recon
+
+    def _decode_residual(self, encoded_fn, prediction, qss, tmpdir, tag):
+        self._set_qss(qss)
+        res_dec = os.path.join(tmpdir, f"resdec_{tag}.png")
+        self.transform_codec.decode_fn(encoded_fn, res_dec)
+        residue_rec = iio.imread(res_dec).astype(np.float64)
+        if residue_rec.ndim == 2:
+            residue_rec = residue_rec[:, :, np.newaxis]
+        recon = np.clip(prediction.astype(np.float64) + (residue_rec - 128), 0, 255).astype(np.uint8)
+        if recon.shape[2] == 1:
+            recon = recon[:, :, 0]
+        return recon
+
+    def _encode_ibp(self):
+        in_prefix = EVC.sequence_prefix(self.args.original)
+        N = self.args.number_of_frames
+        if N is not None and (not isinstance(N, int) or N <= 0):
+            raise IPP_Error(f"The number of frames (-N) must be a positive integer (current value: {N})")
+        out_dir = os.path.dirname(self.encoded_prefix) or "."
+        if not os.path.isdir(out_dir):
+            raise IPP_Error(f"Output directory {out_dir} does not exist")
+        indexes = EVC.list_sequence_images(in_prefix)
+        if not indexes:
+            raise IPP_Error(f"No input images {frame_name(in_prefix, 0)}.png, ... found")
+        N_available = next((i for i, j in enumerate(indexes) if i != j), len(indexes))
+        if N is None:
+            N = N_available
+        elif N > N_available:
+            logging.warning(f"The input sequence has only {N_available} images (requested {N})")
+            N = N_available
+        remove_frame_files(self.encoded_prefix)
+        if os.path.exists(self.manifest_fn):
+            os.remove(self.manifest_fn)
+        tmpdir = tempfile.mkdtemp(prefix="ipp_ibp_")
+        width = height = None
+        recon = {}
+        try:
+            for s in range(0, N, self.GOP_size):
+                e = min(s + self.GOP_size - 1, N - 1)
+                original_fn = frame_name(in_prefix, s) + ".png"
+                shape = iio.imread(original_fn).shape
+                if width is None:
+                    height, width = shape[:2]
+                self.total_input_size += os.path.getsize(original_fn)
+                enc_s = frame_name(self.encoded_prefix, s)
+                self._set_qss(self.base_QSS)
+                self.transform_codec.encode_fn(original_fn, enc_s)
+                tmp_recon = os.path.join(tmpdir, f"recon_{s:04d}.png")
+                self.transform_codec.decode_fn(enc_s, tmp_recon)
+                recon[s] = iio.imread(tmp_recon)
+                if self.enc_recon is not None:
+                    iio.imwrite(frame_name(self.enc_recon, s) + ".png", recon[s])
+                if e <= s:
+                    continue
+                ref_fwd = recon[s]
+                if ref_fwd.ndim == 2:
+                    ref_fwd = ref_fwd[:, :, np.newaxis]
+                ref_fwd_p = self._pad_to_blocks(ref_fwd, self.block_size)
+                original_e = iio.imread(frame_name(in_prefix, e) + ".png")
+                if original_e.ndim == 2:
+                    original_e = original_e[:, :, np.newaxis]
+                original_e_p = self._pad_to_blocks(original_e, self.block_size)
+                mvs_p = self._motion_estimate(original_e_p, ref_fwd_p, self.block_size, self.search_range, self.mv_precision)
+                entropy_p = self._motion_entropy(mvs_p)
+                qss_e = max(1, int(round(self.base_QSS * self._qss_scale(entropy_p)))) if self.adapt_qss else self.base_QSS
+                pred_p = self._motion_compensate(ref_fwd_p, mvs_p, self.block_size, self.mv_precision)
+                pred_e = pred_p[:original_e.shape[0], :original_e.shape[1]]
+                enc_e = frame_name(self.encoded_prefix, e)
+                self._write_mvs(f"{enc_e}_mv.z", mvs_p)
+                with open(f"{enc_e}_qss.txt", "w") as f:
+                    f.write(f"{qss_e}\n")
+                recon[e] = self._encode_residual(original_e, pred_e, enc_e, qss_e, tmpdir, f"p_{e}")
+                if self.enc_recon is not None:
+                    iio.imwrite(frame_name(self.enc_recon, e) + ".png", recon[e])
+                ref_bwd = recon[e]
+                if ref_bwd.ndim == 2:
+                    ref_bwd = ref_bwd[:, :, np.newaxis]
+                ref_bwd_p = self._pad_to_blocks(ref_bwd, self.block_size)
+                for t in range(s + 1, e):
+                    original_t = iio.imread(frame_name(in_prefix, t) + ".png")
+                    if original_t.ndim == 2:
+                        original_t = original_t[:, :, np.newaxis]
+                    original_t_p = self._pad_to_blocks(original_t, self.block_size)
+                    mvs_fwd = self._motion_estimate(original_t_p, ref_fwd_p, self.block_size, self.search_range, self.mv_precision)
+                    mvs_bwd = self._motion_estimate(original_t_p, ref_bwd_p, self.block_size, self.search_range, self.mv_precision)
+                    entropy_t = 0.5 * (self._motion_entropy(mvs_fwd) + self._motion_entropy(mvs_bwd))
+                    qss_t = max(1, int(round(self.base_QSS * self._qss_scale(entropy_t)))) if self.adapt_qss else self.base_QSS
+                    pred_f = self._motion_compensate(ref_fwd_p, mvs_fwd, self.block_size, self.mv_precision)[:original_t.shape[0], :original_t.shape[1]]
+                    pred_b = self._motion_compensate(ref_bwd_p, mvs_bwd, self.block_size, self.mv_precision)[:original_t.shape[0], :original_t.shape[1]]
+                    pred_t = 0.5 * (pred_f.astype(np.float64) + pred_b.astype(np.float64))
+                    enc_t = frame_name(self.encoded_prefix, t)
+                    self._write_mvs(f"{enc_t}_mv_fwd.z", mvs_fwd)
+                    self._write_mvs(f"{enc_t}_mv_bwd.z", mvs_bwd)
+                    with open(f"{enc_t}_qss.txt", "w") as f:
+                        f.write(f"{qss_t}\n")
+                    recon[t] = self._encode_residual(original_t, pred_t, enc_t, qss_t, tmpdir, f"b_{t}")
+                    if self.enc_recon is not None:
+                        iio.imwrite(frame_name(self.enc_recon, t) + ".png", recon[t])
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+        frames = list_frame_files(self.encoded_prefix)
+        self.total_output_size = sum(os.path.getsize(p) for paths in frames.values() for p in paths)
+        self.N_frames = N
+        self.width, self.height = width, height
+        BPP = (self.total_output_size * 8) / (N * width * height)
+        write_manifest(self.manifest_fn, {
+            "N_frames": N,
+            "height": height,
+            "width": width,
+            "transform": self.args.transform,
+            "file_extension": self.transform_codec.file_extension,
+            "GOP_size": self.GOP_size,
+            "block_size": self.block_size,
+            "search_range": self.search_range,
+            "QSS": self.base_QSS,
+            "mv_precision": self.mv_precision,
+            "block_rdo": 0,
+            "ibp": 1,
+            "original": in_prefix,
+            "total_output_bytes": self.total_output_size,
+            "BPP": BPP,
+            "command": " ".join(sys.argv[1:]),
+        })
+        logging.info(f"Encoded {N} frames ({width}x{height}) into {self.total_output_size} bytes ({BPP} bits/pixel)")
+        return self.total_output_size
+
+    def _decode_ibp(self):
+        decoded_prefix = os.path.splitext(self.args.decoded)[0]
+        out_dir = os.path.dirname(decoded_prefix) or "."
+        if not os.path.isdir(out_dir):
+            raise IPP_Error(f"Output directory {out_dir} does not exist")
+        remove_frame_files(decoded_prefix)
+        info = read_manifest(self.manifest_fn, MANIFEST_REQUIRED_KEYS, "IPP.py")
+        if int(info["ibp"]) != 1:
+            raise IPP_Error(f"The sequence was not encoded with --ibp")
+        if int(info["GOP_size"]) != self.GOP_size:
+            raise IPP_Error(f"The sequence was encoded with -G {info['GOP_size']} but -G {self.GOP_size} is being used to decode it")
+        if int(info["QSS"]) != self.base_QSS:
+            raise IPP_Error(f"The sequence was encoded with -q {info['QSS']} but -q {self.base_QSS} is being used to decode it")
+        if int(info["mv_precision"]) != self.mv_precision:
+            raise IPP_Error(f"The sequence was encoded with --mv_precision {info['mv_precision']} but --mv_precision {self.mv_precision} is being used to decode it")
+        if info["transform"] != self.args.transform:
+            raise IPP_Error(f"The sequence was encoded with -T {info['transform']} but -T {self.args.transform} is being used to decode it")
+        N = int(info["N_frames"])
+        height, width = int(info["height"]), int(info["width"])
+        tmpdir = tempfile.mkdtemp(prefix="ipp_ibp_dec_")
+        recon = {}
+        try:
+            for s in range(0, N, self.GOP_size):
+                e = min(s + self.GOP_size - 1, N - 1)
+                enc_s = frame_name(self.encoded_prefix, s)
+                dec_s = frame_name(decoded_prefix, s) + ".png"
+                self._set_qss(self.base_QSS)
+                self.transform_codec.decode_fn(enc_s, dec_s)
+                recon[s] = iio.imread(dec_s)
+                if e <= s:
+                    continue
+                ref_fwd = recon[s]
+                if ref_fwd.ndim == 2:
+                    ref_fwd = ref_fwd[:, :, np.newaxis]
+                ref_fwd_p = self._pad_to_blocks(ref_fwd, self.block_size)
+                enc_e = frame_name(self.encoded_prefix, e)
+                mvs_p = self._read_mvs(f"{enc_e}_mv.z", ref_fwd_p.shape[0], ref_fwd_p.shape[1], self.block_size)
+                pred_p = self._motion_compensate(ref_fwd_p, mvs_p, self.block_size, self.mv_precision)
+                pred_e = pred_p[:height, :width]
+                with open(f"{enc_e}_qss.txt", "r") as f:
+                    qss_e = int(f.read().strip())
+                recon[e] = self._decode_residual(enc_e, pred_e, qss_e, tmpdir, f"p_{e}")
+                iio.imwrite(frame_name(decoded_prefix, e) + ".png", recon[e])
+                ref_bwd = recon[e]
+                if ref_bwd.ndim == 2:
+                    ref_bwd = ref_bwd[:, :, np.newaxis]
+                ref_bwd_p = self._pad_to_blocks(ref_bwd, self.block_size)
+                for t in range(s + 1, e):
+                    enc_t = frame_name(self.encoded_prefix, t)
+                    mvs_fwd = self._read_mvs(f"{enc_t}_mv_fwd.z", ref_fwd_p.shape[0], ref_fwd_p.shape[1], self.block_size)
+                    mvs_bwd = self._read_mvs(f"{enc_t}_mv_bwd.z", ref_bwd_p.shape[0], ref_bwd_p.shape[1], self.block_size)
+                    pred_f = self._motion_compensate(ref_fwd_p, mvs_fwd, self.block_size, self.mv_precision)[:height, :width]
+                    pred_b = self._motion_compensate(ref_bwd_p, mvs_bwd, self.block_size, self.mv_precision)[:height, :width]
+                    pred_t = 0.5 * (pred_f.astype(np.float64) + pred_b.astype(np.float64))
+                    with open(f"{enc_t}_qss.txt", "r") as f:
+                        qss_t = int(f.read().strip())
+                    recon_t = self._decode_residual(enc_t, pred_t, qss_t, tmpdir, f"b_{t}")
+                    iio.imwrite(frame_name(decoded_prefix, t) + ".png", recon_t)
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+        self.N_frames = N
+        self.width, self.height = width, height
+        self.decoded_prefix = decoded_prefix
+        self.original_prefix = info.get("original")
+        logging.info(f"Decoded {N} frames ({width}x{height})")
+        return self.total_output_size
+
     def encode(self):
+        if self.ibp:
+            return self._encode_ibp()
         logging.debug("trace")
         in_prefix = EVC.sequence_prefix(self.args.original)
         N = self.args.number_of_frames
@@ -571,6 +787,7 @@ class CoDec(EVC.CoDec):
             "search_range": self.search_range,
             "mv_precision": self.mv_precision,
             "block_rdo": int(self.block_rdo),
+            "ibp": int(self.ibp),
             "QSS": self.base_QSS,
             "original": in_prefix,
             "total_output_bytes": self.total_output_size,
@@ -581,6 +798,10 @@ class CoDec(EVC.CoDec):
         return self.total_output_size
 
     def decode(self):
+        if os.path.exists(self.manifest_fn):
+            info0 = read_manifest(self.manifest_fn, MANIFEST_REQUIRED_KEYS, "IPP.py")
+            if int(info0["ibp"]) == 1:
+                return self._decode_ibp()
         logging.debug("trace")
         decoded_prefix = os.path.splitext(self.args.decoded)[0]
         out_dir = os.path.dirname(decoded_prefix) or "."

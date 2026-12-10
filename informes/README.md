@@ -15,6 +15,8 @@ Documentación de las sesiones del curso sobre VCF. Cada informe recoge:
 >
 > **Ejecución de notebooks**: [EJECUCION_NOTEBOOKS.md](EJECUCION_NOTEBOOKS.md)
 > (28/28 notebooks ejecutables, 0 errores).
+>
+> **Salidas esperadas y visualización**: [SALIDAS_ESPERADAS.md](SALIDAS_ESPERADAS.md).
 
 ## Índice
 

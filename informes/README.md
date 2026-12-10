@@ -21,6 +21,38 @@ Documentación de las sesiones del curso sobre VCF. Cada informe recoge:
 | 7 | Perceptual Coding | [07_perceptual_coding.md](07_perceptual_coding.md) |
 | 8 | Standards | [08_standards.md](08_standards.md) |
 
+## Estado del proyecto
+
+### Cambios de código
+
+| Sesión | Archivos | Qué se implementó |
+|---|---|---|
+| 1 | `CBAHC.py`, `CBAAC.py` | Contexto 2D causal (W, N, NW, ...) en Huffman/aritmético adaptativo |
+| 4 | `2D-LBT.py` | LBT separable (`A X A^T`), tasa dependiente del QSS, sin cuantización perceptual |
+| 5 | `IPP.py` | Codec de vídeo: GOP, ME/MC, subpíxel, bucle cerrado, skip, RDO de QSS, block RDO e IBP |
+| 7 | `YCoCg.py`, `YCrCb.py`, `2D-DWT.py`, `IPP.py` | QSS de croma, submuestreo de croma, QSS de HH y QSS adaptado al movimiento |
+
+### `IPP.py` (resumen)
+
+- I-frames con el pipeline 2D de VCF; P/B con predicción y residuo.
+- ME/MC por bloques con búsqueda completa y precisión entera o 1/2 píxel.
+- Bucle cerrado (encoder y decoder usan las mismas referencias).
+- Modo skip, RDO de QSS con bits reales, block RDO I/P/skip y estructura IBP.
+- `-G 1` reproduce `III.py` exactamente.
+
+Mejores resultados en `mobile` (8 frames, 352x288):
+
+| Configuración | bpp | RMSE | J |
+|---|---|---|---|
+| III | 2.4851 | 14.4220 | 16.9071 |
+| IPP half-pel | 1.1340 | 14.8762 | 16.0102 |
+| IPP RDO QSS | 1.5579 | 12.5016 | 14.0595 |
+| IPP block RDO | 3.4284 | 8.9864 | 12.4148 |
+| IPP IBP `-G 4` | 1.3009 | 14.9904 | 16.2913 |
+
+Validaciones: `-G 1 == III`, bucle cerrado bit-exacto, secuencia estática casi
+a tasa cero y curvas RD mejores que III. Pendiente: MCTF como tal.
+
 ## Entorno de medida
 
 - Windows 11, Git Bash.

@@ -1,5 +1,8 @@
 # Entregables y checklist
 
+**Entrega principal**: `notebooks/Proyecto_SM.ipynb` (notebook único con todo
+incluido, ejecutado de principio a fin con 0 errores).
+
 Matriz de todo lo que pide el curso, su estado y la evidencia (archivo,
 opción de línea de comandos, informe y commit).
 

@@ -18,10 +18,12 @@ Files (default prefixes, see -o, -e and -d):
 
 import sys
 import os
+import zlib
 import tempfile
 import shutil
 import logging
 import numpy as np
+import cv2
 import main
 import parser
 import video_coding as EVC
@@ -99,6 +101,76 @@ class CoDec(EVC.CoDec):
             raise IPP_Error(f"The GOP size (-G) must be >= 1 (current value: {self.GOP_size})")
         self.N_frames = 0
 
+    def _pad_to_blocks(self, img, block_size):
+        height, width = img.shape[:2]
+        pad_h = (-height) % block_size
+        pad_w = (-width) % block_size
+        if pad_h == 0 and pad_w == 0:
+            return img
+        pad = ((0, pad_h), (0, pad_w))
+        if img.ndim == 3:
+            pad += ((0, 0),)
+        return np.pad(img, pad, mode="edge")
+
+    def _to_gray(self, img):
+        if img.ndim == 3 and img.shape[2] >= 3:
+            return cv2.cvtColor(img[..., :3], cv2.COLOR_RGB2GRAY)
+        if img.ndim == 3:
+            return img[..., 0]
+        return img
+
+    def _motion_estimate(self, current, reference, block_size, search_range):
+        current_gray = self._to_gray(current).astype(np.int32)
+        reference_gray = self._to_gray(reference).astype(np.int32)
+        height, width = current_gray.shape
+        blocks_y, blocks_x = height // block_size, width // block_size
+        mvs = np.zeros((blocks_y, blocks_x, 2), dtype=np.int16)
+        for by in range(blocks_y):
+            y0 = by * block_size
+            for bx in range(blocks_x):
+                x0 = bx * block_size
+                block = current_gray[y0:y0 + block_size, x0:x0 + block_size]
+                best_sad = None
+                best = (0, 0)
+                for dy in range(-search_range, search_range + 1):
+                    yy = y0 + dy
+                    if yy < 0 or yy + block_size > height:
+                        continue
+                    for dx in range(-search_range, search_range + 1):
+                        xx = x0 + dx
+                        if xx < 0 or xx + block_size > width:
+                            continue
+                        candidate = reference_gray[yy:yy + block_size, xx:xx + block_size]
+                        sad = np.abs(block - candidate).sum()
+                        if best_sad is None or sad < best_sad:
+                            best_sad = sad
+                            best = (dy, dx)
+                mvs[by, bx] = best
+        return mvs
+
+    def _motion_compensate(self, reference, mvs, block_size):
+        height, width = reference.shape[:2]
+        prediction = np.zeros_like(reference)
+        for by in range(mvs.shape[0]):
+            y0 = by * block_size
+            for bx in range(mvs.shape[1]):
+                x0 = bx * block_size
+                dy, dx = int(mvs[by, bx, 0]), int(mvs[by, bx, 1])
+                prediction[y0:y0 + block_size, x0:x0 + block_size] = reference[
+                    y0 + dy:y0 + dy + block_size, x0 + dx:x0 + dx + block_size]
+        return prediction
+
+    def _write_mvs(self, path, mvs):
+        with open(path, "wb") as f:
+            f.write(zlib.compress(mvs.astype(np.int16).tobytes()))
+
+    def _read_mvs(self, path, height, width, block_size):
+        blocks_y = (height + block_size - 1) // block_size
+        blocks_x = (width + block_size - 1) // block_size
+        with open(path, "rb") as f:
+            data = zlib.decompress(f.read())
+        return np.frombuffer(data, dtype=np.int16).reshape(blocks_y, blocks_x, 2)
+
     def encode(self):
         logging.debug("trace")
         in_prefix = EVC.sequence_prefix(self.args.original)
@@ -154,14 +226,20 @@ class CoDec(EVC.CoDec):
                             self.transform_codec.decode_fn(encoded_fn, tmp_recon)
                             reference = iio.imread(tmp_recon)
                     else:
-                        logging.info(f"Encoding frame {i} ({original_fn}) as P (zero MV) into {encoded_fn}*")
+                        logging.info(f"Encoding frame {i} ({original_fn}) as P (ME/MC) into {encoded_fn}*")
                         original = iio.imread(original_fn)
                         ref = reference
                         if original.ndim == 2:
                             original = original[:, :, np.newaxis]
                         if ref.ndim == 2:
                             ref = ref[:, :, np.newaxis]
-                        residue = original.astype(np.int16) - ref.astype(np.int16)
+                        original_p = self._pad_to_blocks(original, self.block_size)
+                        ref_p = self._pad_to_blocks(ref, self.block_size)
+                        mvs = self._motion_estimate(original_p, ref_p, self.block_size, self.search_range)
+                        self._write_mvs(f"{encoded_fn}_mv.z", mvs)
+                        pred_p = self._motion_compensate(ref_p, mvs, self.block_size)
+                        pred = pred_p[:original.shape[0], :original.shape[1]]
+                        residue = original.astype(np.int16) - pred.astype(np.int16)
                         residue8 = np.clip(residue + 128, 0, 255).astype(np.uint8)
                         res_in = os.path.join(tmpdir, f"res_in_{i:04d}.png")
                         iio.imwrite(res_in, residue8)
@@ -171,7 +249,7 @@ class CoDec(EVC.CoDec):
                         residue_rec = iio.imread(res_dec).astype(np.int16)
                         if residue_rec.ndim == 2:
                             residue_rec = residue_rec[:, :, np.newaxis]
-                        recon = np.clip(ref.astype(np.int16) + (residue_rec - 128), 0, 255).astype(np.uint8)
+                        recon = np.clip(pred.astype(np.int16) + (residue_rec - 128), 0, 255).astype(np.uint8)
                         if recon.shape[2] == 1:
                             recon = recon[:, :, 0]
                         if self.enc_recon is not None:
@@ -221,6 +299,8 @@ class CoDec(EVC.CoDec):
         height, width = int(info["height"]), int(info["width"])
         if int(info["GOP_size"]) != self.GOP_size:
             raise IPP_Error(f"The sequence was encoded with -G {info['GOP_size']} but -G {self.GOP_size} is being used to decode it")
+        if int(info["block_size"]) != self.block_size:
+            raise IPP_Error(f"The sequence was encoded with -M {info['block_size']} but -M {self.block_size} is being used to decode it")
         if info["transform"] != self.args.transform:
             raise IPP_Error(f"The sequence was encoded with -T {info['transform']} but -T {self.args.transform} is being used to decode it")
         if info["file_extension"] != self.transform_codec.file_extension:
@@ -249,7 +329,7 @@ class CoDec(EVC.CoDec):
                         self.transform_codec.decode_fn(encoded_fn, decoded_fn)
                         reference = iio.imread(decoded_fn)
                     else:
-                        logging.info(f"Decoding frame {i} ({encoded_fn}*) as P (zero MV) into {decoded_fn}")
+                        logging.info(f"Decoding frame {i} ({encoded_fn}*) as P (ME/MC) into {decoded_fn}")
                         res_dec = os.path.join(tmpdir, f"res_dec_{i:04d}.png")
                         self.transform_codec.decode_fn(encoded_fn, res_dec)
                         residue_rec = iio.imread(res_dec).astype(np.int16)
@@ -258,7 +338,11 @@ class CoDec(EVC.CoDec):
                             residue_rec = residue_rec[:, :, np.newaxis]
                         if ref.ndim == 2:
                             ref = ref[:, :, np.newaxis]
-                        recon = np.clip(ref.astype(np.int16) + (residue_rec - 128), 0, 255).astype(np.uint8)
+                        ref_p = self._pad_to_blocks(ref, self.block_size)
+                        mvs = self._read_mvs(f"{encoded_fn}_mv.z", ref_p.shape[0], ref_p.shape[1], self.block_size)
+                        pred_p = self._motion_compensate(ref_p, mvs, self.block_size)
+                        pred = pred_p[:ref.shape[0], :ref.shape[1]]
+                        recon = np.clip(pred.astype(np.int16) + (residue_rec - 128), 0, 255).astype(np.uint8)
                         if recon.shape[2] == 1:
                             recon = recon[:, :, 0]
                         iio.imwrite(decoded_fn, recon)

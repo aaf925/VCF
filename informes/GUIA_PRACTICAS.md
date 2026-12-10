@@ -257,8 +257,11 @@ loop filters, redundancia de luma y croma.
 **To-Do**: comprobar qué estándares implementa FFmpeg y mostrar un ejemplo.
 
 **Implementación**: PyAV enlaza FFmpeg (`libavcodec 63.1.102`); se comprobó la
-disponibilidad de MJPEG, JPEG 2000, PNG, GIF, MPEG-1/2/4, H.263/264/265, VP8/9,
-AV1, Theora (solo decoder), WebP, ProRes, DNxHD y FFV1.
+disponibilidad de toda la tabla: H.120, Digital Video (PCM), GIF, JPEG/Motion
+JPEG, MPEG-1/2/4, DV, H.263, PNG, JPEG 2000/Motion JPEG 2000, H.264/AVC,
+Theora, VC-1, ProRes, JPEG XR, WebP, HEVC, BPG, AV1 y VVC. No están
+implementados H.120, JPEG XR ni BPG; Theora, VC-1 y VVC solo tienen decoder.
+Además están VP8/VP9, DNxHD y FFV1.
 
 **Ejemplos de vídeo** (8 frames de mobile):
 

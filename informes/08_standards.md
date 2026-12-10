@@ -24,29 +24,36 @@ puede comprobar la disponibilidad real de códecs desde Python.
 
 ### Códecs de la tabla del curso
 
+Comprobación completa de la tabla (encoder / decoder):
+
 | Estándar / códec | Encoder | Decoder |
 |---|---|---|
-| MJPEG (JPEG) | sí | sí |
-| JPEG 2000 | sí | sí |
-| PNG | sí | sí |
+| H.120 | no | no |
+| Digital Video (PCM) | sí | sí |
 | GIF | sí | sí |
+| JPEG / Motion JPEG (MJPEG) | sí | sí |
 | MPEG-1 Video | sí | sí |
 | MPEG-2 Video | sí | sí |
-| MPEG-4 Visual | sí | sí |
+| DV (dvvideo) | sí | sí |
 | H.263 | sí | sí |
+| PNG | sí | sí |
+| MPEG-4 Visual | sí | sí |
+| JPEG 2000 / Motion JPEG 2000 | sí | sí |
 | H.264 / AVC | sí (libx264) | sí |
-| H.265 / HEVC | sí (libx265) | sí |
-| VP8 | sí (libvpx) | sí |
-| VP9 | sí (libvpx-vp9) | sí |
-| AV1 | sí | sí |
 | Theora | no | sí |
+| VC-1 | no | sí |
+| Apple ProRes | sí | sí |
+| JPEG XR | no | no |
 | WebP | sí | sí |
-| ProRes | sí | sí |
-| DNxHD | sí | sí |
-| FFV1 | sí | sí |
+| HEVC / H.265 | sí (libx265) | sí |
+| BPG | no | no |
+| AV1 | sí | sí |
+| VVC / H.266 | no | sí |
 
-FFmpeg cubre prácticamente todos los estándares de la tabla; Theora solo tiene
-decodificador en esta compilación.
+Resumen: FFmpeg implementa casi toda la tabla. **No** están implementados H.120,
+JPEG XR ni BPG en esta compilación; Theora, VC-1 y VVC solo tienen decoder.
+El resto tiene encoder y decoder. Además están disponibles VP8/VP9 (libvpx),
+DNxHD y FFV1.
 
 ### Ejemplo de uso: vídeo
 

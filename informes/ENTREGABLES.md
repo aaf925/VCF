@@ -7,8 +7,8 @@ opción de línea de comandos, informe y commit).
 
 | Sesión | Lo que se pide | Estado | Evidencia |
 |---|---|---|---|
-| 1 | Mejorar el contexto de `CBAHC.py` (ideal 2D, órdenes 3, 4, ...) | Hecho | `CBAHC.py`; `--order`; informe 01; commit `6298ec3` |
-| 1 | Mejorar el contexto de `CBAAC.py` igual | Hecho | `CBAAC.py`; `--order`; informe 01; commit `6298ec3` |
+| 1 | Mejorar el contexto de `CBAHC.py` (ideal 2D, órdenes 3, 4, ...) | Hecho | `CBAHC.py`; `--order`; órdenes 3/4 verificados (RMSE 0); informe 01; commit `6298ec3` |
+| 1 | Mejorar el contexto de `CBAAC.py` igual | Hecho | `CBAAC.py`; `--order`; órdenes 3/4 verificados (RMSE 0); informe 01; commit `6298ec3` |
 | 2 | Sin To-Do; reproducir deadzone, Lloyd-Max y VQ | Hecho | informe 02 |
 | 3 | Sin To-Do; reproducir YCrCb, YCoCg y color-DCT | Hecho | informe 03 |
 | 4 | LBT separable `T(X) = A X A^T` con `A` de `B x B` | Hecho | `2D-LBT.py`; informe 04; commit `3cb1bbb` |
@@ -24,7 +24,7 @@ opción de línea de comandos, informe y commit).
 | 7 | Tarea 2 (5 pts): filtrado paso-bajo + submuestreo de croma | Hecho | `YCoCg.py`/`YCrCb.py --chroma_subsample`; commit `d3621c9` |
 | 7 | Tarea 3 (3 pts): QSS mayor en HH de la 2D-DWT | Hecho | `2D-DWT.py --hh_qss_scale`; commit `d3621c9` |
 | 7 | Tarea 4 (10 pts): QSS según entropía local de los MVs | Hecho | `IPP.py` (entropía local 3x3 → QSS); commit `3b03c7c` |
-| 8 | Comprobar estándares en FFmpeg y poner un ejemplo | Hecho | informe 08 (PyAV/FFmpeg) |
+| 8 | Comprobar estándares en FFmpeg y poner un ejemplo | Hecho | informe 08: tabla completa (H.120/JPEG XR/BPG no; Theora/VC-1/VVC solo decoder) y ejemplos con PyAV |
 
 Puntos de Perceptual Coding: **23/23**.
 

@@ -60,6 +60,20 @@ coinciden porque el códec es lossless.
 | CBAAC 2D | 2 | 3.64 |
 | CBAAC lineal | 2 | 3.64 |
 
+## Órdenes 3 y 4 (crop 64x64, pajarillo gris)
+
+Para validar el contexto ideal de órdenes altos se usó un recorte 64x64:
+
+| Códec | Orden | bits/píxel | RMSE |
+|---|---|---|---|
+| CBAAC 2D | 3 | 2.71 | 0.00 |
+| CBAAC 2D | 4 | 3.06 | 0.00 |
+| CBAHC 2D | 3 | 2.95 | 0.00 |
+| CBAHC 2D | 4 | 3.31 | 0.00 |
+
+La implementación soporta órdenes arbitrarios; los órdenes 3 y 4 son
+lossless (RMSE 0), aunque la tasa empeora por la dilución de contextos.
+
 ## Observaciones
 
 - La implementación 2D es correcta: todos los decode dan `RMSE = 0`.

@@ -32,6 +32,7 @@ import parser
 import video_coding as EVC
 import importlib
 import imageio.v3 as iio
+from imageio.v3 import imwrite
 
 DEFAULT_ORIGINAL_PREFIX = EVC.ORIGINAL_PREFIX
 FRAME_DIGITS = EVC.FRAME_DIGITS
@@ -271,6 +272,11 @@ class CoDec(EVC.CoDec):
         h_max = math.log2(9.0)
         return 0.5 + 1.5 * min(motion_entropy / h_max, 1.0)
 
+    def _save_frame(self, fn, img):
+        if img.ndim == 3 and img.shape[2] == 1:
+            img = img[:, :, 0]
+        imwrite(fn, img)
+
     def _block_dct(self, block):
         return dctn(block, axes=(0, 1), norm="ortho")
 
@@ -380,7 +386,7 @@ class CoDec(EVC.CoDec):
         residue = original.astype(np.float64) - prediction.astype(np.float64)
         residue8 = np.clip(residue + 128, 0, 255).astype(np.uint8)
         res_in = os.path.join(tmpdir, f"res_{tag}.png")
-        iio.imwrite(res_in, residue8)
+        self._save_frame(res_in, residue8)
         self._set_qss(qss)
         self.transform_codec.encode_fn(res_in, encoded_fn)
         res_dec = os.path.join(tmpdir, f"resdec_{tag}.png")
@@ -443,7 +449,7 @@ class CoDec(EVC.CoDec):
                 self.transform_codec.decode_fn(enc_s, tmp_recon)
                 recon[s] = iio.imread(tmp_recon)
                 if self.enc_recon is not None:
-                    iio.imwrite(frame_name(self.enc_recon, s) + ".png", recon[s])
+                    self._save_frame(frame_name(self.enc_recon, s) + ".png", recon[s])
                 if e <= s:
                     continue
                 ref_fwd = recon[s]
@@ -465,7 +471,7 @@ class CoDec(EVC.CoDec):
                     f.write(f"{qss_e}\n")
                 recon[e] = self._encode_residual(original_e, pred_e, enc_e, qss_e, tmpdir, f"p_{e}")
                 if self.enc_recon is not None:
-                    iio.imwrite(frame_name(self.enc_recon, e) + ".png", recon[e])
+                    self._save_frame(frame_name(self.enc_recon, e) + ".png", recon[e])
                 ref_bwd = recon[e]
                 if ref_bwd.ndim == 2:
                     ref_bwd = ref_bwd[:, :, np.newaxis]
@@ -489,7 +495,7 @@ class CoDec(EVC.CoDec):
                         f.write(f"{qss_t}\n")
                     recon[t] = self._encode_residual(original_t, pred_t, enc_t, qss_t, tmpdir, f"b_{t}")
                     if self.enc_recon is not None:
-                        iio.imwrite(frame_name(self.enc_recon, t) + ".png", recon[t])
+                        self._save_frame(frame_name(self.enc_recon, t) + ".png", recon[t])
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
         frames = list_frame_files(self.encoded_prefix)
@@ -561,7 +567,7 @@ class CoDec(EVC.CoDec):
                 with open(f"{enc_e}_qss.txt", "r") as f:
                     qss_e = int(f.read().strip())
                 recon[e] = self._decode_residual(enc_e, pred_e, qss_e, tmpdir, f"p_{e}")
-                iio.imwrite(frame_name(decoded_prefix, e) + ".png", recon[e])
+                self._save_frame(frame_name(decoded_prefix, e) + ".png", recon[e])
                 ref_bwd = recon[e]
                 if ref_bwd.ndim == 2:
                     ref_bwd = ref_bwd[:, :, np.newaxis]
@@ -576,7 +582,7 @@ class CoDec(EVC.CoDec):
                     with open(f"{enc_t}_qss.txt", "r") as f:
                         qss_t = int(f.read().strip())
                     recon_t = self._decode_residual(enc_t, pred_t, qss_t, tmpdir, f"b_{t}")
-                    iio.imwrite(frame_name(decoded_prefix, t) + ".png", recon_t)
+                    self._save_frame(frame_name(decoded_prefix, t) + ".png", recon_t)
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
         self.N_frames = N
@@ -589,7 +595,7 @@ class CoDec(EVC.CoDec):
     def _encode_image(self, img, encoded_fn, qss, tmpdir, tag):
         img8 = np.clip(img, 0, 255).astype(np.uint8)
         in_fn = os.path.join(tmpdir, f"img_{tag}.png")
-        iio.imwrite(in_fn, img8)
+        self._save_frame(in_fn, img8)
         self._set_qss(qss)
         self.transform_codec.encode_fn(in_fn, encoded_fn)
         out_fn = os.path.join(tmpdir, f"imgdec_{tag}.png")
@@ -599,7 +605,7 @@ class CoDec(EVC.CoDec):
     def _encode_signed_residual(self, values, encoded_fn, qss, tmpdir, tag):
         res8 = np.clip(values + 128, 0, 255).astype(np.uint8)
         in_fn = os.path.join(tmpdir, f"res_{tag}.png")
-        iio.imwrite(in_fn, res8)
+        self._save_frame(in_fn, res8)
         self._set_qss(qss)
         self.transform_codec.encode_fn(in_fn, encoded_fn)
         out_fn = os.path.join(tmpdir, f"resdec_{tag}.png")
@@ -661,7 +667,7 @@ class CoDec(EVC.CoDec):
                     self.transform_codec.decode_fn(enc_a, tmp_recon)
                     recon_a = iio.imread(tmp_recon)
                     if self.enc_recon is not None:
-                        iio.imwrite(frame_name(self.enc_recon, a) + ".png", recon_a)
+                        self._save_frame(frame_name(self.enc_recon, a) + ".png", recon_a)
                     continue
                 b = a + 1
                 original_b_fn = frame_name(in_prefix, b) + ".png"
@@ -697,8 +703,8 @@ class CoDec(EVC.CoDec):
                 pred_ab_rec = self._motion_compensate(A_rec_p, mvs_ab, self.block_size, self.mv_precision)[:height, :width]
                 B_rec = np.clip(H_rec + pred_ab_rec.astype(np.float64), 0, 255).astype(np.uint8)
                 if self.enc_recon is not None:
-                    iio.imwrite(frame_name(self.enc_recon, a) + ".png", A_rec)
-                    iio.imwrite(frame_name(self.enc_recon, b) + ".png", B_rec)
+                    self._save_frame(frame_name(self.enc_recon, a) + ".png", A_rec)
+                    self._save_frame(frame_name(self.enc_recon, b) + ".png", B_rec)
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
         frames = list_frame_files(self.encoded_prefix)
@@ -773,8 +779,8 @@ class CoDec(EVC.CoDec):
                 A_rec_p = self._pad_to_blocks(A_rec, self.block_size)
                 pred_ab = self._motion_compensate(A_rec_p, mvs_ab, self.block_size, self.mv_precision)[:height, :width]
                 B_rec = np.clip(H_rec + pred_ab.astype(np.float64), 0, 255).astype(np.uint8)
-                iio.imwrite(dec_a, A_rec)
-                iio.imwrite(frame_name(decoded_prefix, b) + ".png", B_rec)
+                self._save_frame(dec_a, A_rec)
+                self._save_frame(frame_name(decoded_prefix, b) + ".png", B_rec)
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
         self.N_frames = N
@@ -861,9 +867,32 @@ class CoDec(EVC.CoDec):
                             motion_entropy = 0.0
                             q0 = self.base_QSS
                         if self.block_rdo:
-                            recon = self._encode_p_frame_blocks(original_p, original, ref_p, mvs, q0, encoded_fn)
+                            if self.rdo_qss:
+                                candidates = sorted({max(1, int(round(q0 * factor))) for factor in (0.5, 0.75, 1.0, 1.5)})
+                                best = None
+                                base_shape = original.shape
+                                for cand_qss in candidates:
+                                    cand_prefix = os.path.join(tmpdir, f"bcand_{i:04d}_{cand_qss}")
+                                    cand_recon = self._encode_p_frame_blocks(original_p, original, ref_p, mvs, cand_qss, cand_prefix)
+                                    cmp_recon = cand_recon
+                                    if cmp_recon.shape != base_shape:
+                                        cmp_recon = np.reshape(cmp_recon, base_shape)
+                                    cand_rmse = float(np.sqrt(np.mean((original.astype(np.float64) - cmp_recon.astype(np.float64)) ** 2)))
+                                    cand_bytes = sum(os.path.getsize(p) for p in glob.glob(cand_prefix + "*"))
+                                    cand_rate = cand_bytes * 8 / (original.shape[0] * original.shape[1])
+                                    cand_j = cand_rate + cand_rmse
+                                    logging.info(f"Frame {i}: block RDO QSS={cand_qss} -> R={cand_rate:.4f} bpp, D={cand_rmse:.3f}, J={cand_j:.4f}")
+                                    if best is None or cand_j < best[0]:
+                                        best = (cand_j, cand_qss, cand_prefix, cand_recon)
+                                _, qss, best_prefix, recon = best
+                                for p in glob.glob(best_prefix + "*"):
+                                    suffix = p[len(best_prefix):]
+                                    shutil.move(p, encoded_fn + suffix)
+                                self._set_qss(qss)
+                            else:
+                                recon = self._encode_p_frame_blocks(original_p, original, ref_p, mvs, q0, encoded_fn)
                             if self.enc_recon is not None:
-                                iio.imwrite(frame_name(self.enc_recon, i) + ".png", recon)
+                                self._save_frame(frame_name(self.enc_recon, i) + ".png", recon)
                             reference = recon
                             continue
                         self._write_mvs(f"{encoded_fn}_mv.z", mvs)
@@ -892,7 +921,7 @@ class CoDec(EVC.CoDec):
                             self._write_modes(f"{encoded_fn}_modes.z", modes)
                         residue8 = np.clip(residue + 128, 0, 255).astype(np.uint8)
                         res_in = os.path.join(tmpdir, f"res_in_{i:04d}.png")
-                        iio.imwrite(res_in, residue8)
+                        self._save_frame(res_in, residue8)
                         side_bytes = os.path.getsize(f"{encoded_fn}_mv.z")
                         if os.path.exists(f"{encoded_fn}_modes.z"):
                             side_bytes += os.path.getsize(f"{encoded_fn}_modes.z")
@@ -964,7 +993,7 @@ class CoDec(EVC.CoDec):
                         if recon.shape[2] == 1:
                             recon = recon[:, :, 0]
                         if self.enc_recon is not None:
-                            iio.imwrite(frame_name(self.enc_recon, i) + ".png", recon)
+                            self._save_frame(frame_name(self.enc_recon, i) + ".png", recon)
                         reference = recon
                 except Exception as e:
                     raise IPP_Error(f"Error encoding frame {i} with {self.args.transform}: {type(e).__name__}: {e}") from e
@@ -1062,7 +1091,7 @@ class CoDec(EVC.CoDec):
                         if self.block_rdo:
                             logging.info(f"Decoding frame {i} ({encoded_fn}*) as P (block RDO) into {decoded_fn}")
                             recon = self._decode_p_frame_blocks(reference, height, width, encoded_fn)
-                            iio.imwrite(decoded_fn, recon)
+                            self._save_frame(decoded_fn, recon)
                             reference = recon
                             continue
                         logging.info(f"Decoding frame {i} ({encoded_fn}*) as P (ME/MC) into {decoded_fn}")
@@ -1102,7 +1131,7 @@ class CoDec(EVC.CoDec):
                         recon = np.clip(pred.astype(np.int16) + (residue_rec - 128), 0, 255).astype(np.uint8)
                         if recon.shape[2] == 1:
                             recon = recon[:, :, 0]
-                        iio.imwrite(decoded_fn, recon)
+                        self._save_frame(decoded_fn, recon)
                         reference = recon
                 except Exception as e:
                     raise IPP_Error(f"Error decoding frame {i} with {self.args.transform}: {type(e).__name__}: {e}") from e

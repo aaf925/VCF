@@ -9,6 +9,9 @@ Documentación de las sesiones del curso sobre VCF. Cada informe recoge:
 
 > **Guía de conjunto**: [GUIA_PRACTICAS.md](GUIA_PRACTICAS.md) explica cada
 > práctica, qué se pide, qué se implementó y cómo reproducirla.
+>
+> **Checklist de entregables**: [ENTREGABLES.md](ENTREGABLES.md) resume cada
+> To-Do, su estado y la evidencia.
 
 ## Índice
 

@@ -18,6 +18,7 @@ Files (default prefixes, see -o, -e and -d):
 
 import sys
 import os
+import math
 import zlib
 import tempfile
 import shutil
@@ -80,7 +81,7 @@ remove_frame_files = EVC.remove_frame_files
 read_manifest = EVC.read_manifest
 write_manifest = EVC.write_manifest
 
-MANIFEST_REQUIRED_KEYS = ("N_frames", "height", "width", "transform", "file_extension", "GOP_size")
+MANIFEST_REQUIRED_KEYS = ("N_frames", "height", "width", "transform", "file_extension", "GOP_size", "QSS")
 
 class CoDec(EVC.CoDec):
 
@@ -97,6 +98,8 @@ class CoDec(EVC.CoDec):
         self.block_size = int(getattr(args, "block_size", 16))
         self.search_range = int(getattr(args, "search_range", 8))
         self.enc_recon = getattr(args, "enc_recon", None)
+        self.base_QSS = max(1, int(round(float(getattr(args, "QSS", 32)))))
+        self.adapt_qss = getattr(args, "quantizer", "deadzone") == "deadzone"
         if self.GOP_size < 1:
             raise IPP_Error(f"The GOP size (-G) must be >= 1 (current value: {self.GOP_size})")
         self.N_frames = 0
@@ -171,6 +174,31 @@ class CoDec(EVC.CoDec):
             data = zlib.decompress(f.read())
         return np.frombuffer(data, dtype=np.int16).reshape(blocks_y, blocks_x, 2)
 
+    def _set_qss(self, qss):
+        if not self.adapt_qss:
+            return
+        qss = max(1, int(round(qss)))
+        self.transform_codec.QSS = qss
+        quantizer = getattr(self.transform_codec, "Q", None)
+        if quantizer is not None and hasattr(quantizer, "Q_step"):
+            quantizer.Q_step = qss
+
+    def _motion_entropy(self, mvs):
+        blocks_y, blocks_x = mvs.shape[:2]
+        entropies = []
+        for by in range(blocks_y):
+            for bx in range(blocks_x):
+                window = mvs[max(0, by - 1):min(blocks_y, by + 2),
+                             max(0, bx - 1):min(blocks_x, bx + 2)].reshape(-1, 2)
+                _, counts = np.unique(window, axis=0, return_counts=True)
+                p = counts / counts.sum()
+                entropies.append(float(-(p * np.log2(p)).sum()))
+        return float(np.mean(entropies)) if entropies else 0.0
+
+    def _qss_scale(self, motion_entropy):
+        h_max = math.log2(9.0)
+        return 0.5 + 1.5 * min(motion_entropy / h_max, 1.0)
+
     def encode(self):
         logging.debug("trace")
         in_prefix = EVC.sequence_prefix(self.args.original)
@@ -216,6 +244,7 @@ class CoDec(EVC.CoDec):
                 try:
                     if i % self.GOP_size == 0:
                         logging.info(f"Encoding frame {i} ({original_fn}) as I into {encoded_fn}*")
+                        self._set_qss(self.base_QSS)
                         self.transform_codec.encode_fn(original_fn, encoded_fn)
                         if self.enc_recon is not None:
                             recon_fn = frame_name(self.enc_recon, i) + ".png"
@@ -237,6 +266,17 @@ class CoDec(EVC.CoDec):
                         ref_p = self._pad_to_blocks(ref, self.block_size)
                         mvs = self._motion_estimate(original_p, ref_p, self.block_size, self.search_range)
                         self._write_mvs(f"{encoded_fn}_mv.z", mvs)
+                        if self.adapt_qss:
+                            motion_entropy = self._motion_entropy(mvs)
+                            qss = max(1, int(round(self.base_QSS * self._qss_scale(motion_entropy))))
+                        else:
+                            motion_entropy = 0.0
+                            qss = self.base_QSS
+                        self._set_qss(qss)
+                        with open(f"{encoded_fn}_qss.txt", "w") as f:
+                            f.write(f"{qss}\n")
+                        if self.adapt_qss:
+                            logging.info(f"Frame {i}: motion entropy = {motion_entropy:.3f} bits, QSS = {qss}")
                         pred_p = self._motion_compensate(ref_p, mvs, self.block_size)
                         pred = pred_p[:original.shape[0], :original.shape[1]]
                         residue = original.astype(np.int16) - pred.astype(np.int16)
@@ -278,6 +318,7 @@ class CoDec(EVC.CoDec):
             "GOP_size": self.GOP_size,
             "block_size": self.block_size,
             "search_range": self.search_range,
+            "QSS": self.base_QSS,
             "original": in_prefix,
             "total_output_bytes": self.total_output_size,
             "BPP": BPP,
@@ -299,6 +340,8 @@ class CoDec(EVC.CoDec):
         height, width = int(info["height"]), int(info["width"])
         if int(info["GOP_size"]) != self.GOP_size:
             raise IPP_Error(f"The sequence was encoded with -G {info['GOP_size']} but -G {self.GOP_size} is being used to decode it")
+        if int(info["QSS"]) != self.base_QSS:
+            raise IPP_Error(f"The sequence was encoded with -q {info['QSS']} but -q {self.base_QSS} is being used to decode it")
         if int(info["block_size"]) != self.block_size:
             raise IPP_Error(f"The sequence was encoded with -M {info['block_size']} but -M {self.block_size} is being used to decode it")
         if info["transform"] != self.args.transform:
@@ -326,10 +369,13 @@ class CoDec(EVC.CoDec):
                 try:
                     if i % self.GOP_size == 0:
                         logging.info(f"Decoding frame {i} ({encoded_fn}*) as I into {decoded_fn}")
+                        self._set_qss(self.base_QSS)
                         self.transform_codec.decode_fn(encoded_fn, decoded_fn)
                         reference = iio.imread(decoded_fn)
                     else:
                         logging.info(f"Decoding frame {i} ({encoded_fn}*) as P (ME/MC) into {decoded_fn}")
+                        with open(f"{encoded_fn}_qss.txt", "r") as f:
+                            self._set_qss(int(f.read().strip()))
                         res_dec = os.path.join(tmpdir, f"res_dec_{i:04d}.png")
                         self.transform_codec.decode_fn(encoded_fn, res_dec)
                         residue_rec = iio.imread(res_dec).astype(np.int16)

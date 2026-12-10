@@ -49,9 +49,11 @@ Mejores resultados en `mobile` (8 frames, 352x288):
 | IPP RDO QSS | 1.5579 | 12.5016 | 14.0595 |
 | IPP block RDO | 3.4284 | 8.9864 | 12.4148 |
 | IPP IBP `-G 4` | 1.3009 | 14.9904 | 16.2913 |
+| IPP MCTF | 1.6298 | 15.7307 | 17.3605 |
 
 Validaciones: `-G 1 == III`, bucle cerrado bit-exacto, secuencia estática casi
-a tasa cero y curvas RD mejores que III. Pendiente: MCTF como tal.
+a tasa cero y curvas RD mejores que III. To-Do de vídeo completo (GOP, ME/MC,
+subpíxel, frame-level, skip, RDO de QSS, block RDO, IBP y MCTF).
 
 ## Entorno de medida
 

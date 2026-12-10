@@ -109,6 +109,11 @@ Se implementó una primera versión de `IPP.py` (commits `5c51f8a` y `c37be72`):
   Las B se predicen de forma bidireccional (I y P) con dos campos de MVs y
   predicción media; se decodifican en orden I, P, B y se muestran en orden
   natural.
+- MCTF (`--mctf`): Haar lifting con compensación de movimiento por pares.
+  Primero se codifica el high-pass `H = B - MC(A)`; el low-pass se actualiza
+  con el **H ya cuantizado** (`L = A + MC(H_rec)/2`) y la inversa usa `L_rec` y
+  `H_rec`, de modo que encoder y decoder usan las mismas referencias
+  (drift-free).
 - `-G 1` reproduce `III.py` exactamente (251 837 bytes, mismo Rate/RMSE).
 
 Resultados con 8 frames de `mobile` (352x288, QSS base 32):
@@ -130,6 +135,7 @@ Resultados con 8 frames de `mobile` (352x288, QSS base 32):
 | IPP IP `-G 4` | 1.3396 | 14.6842 | 16.0238 |
 | IPP IBP `-G 5` | 1.2870 | 15.1650 | 16.4520 |
 | IPP IP `-G 5` | 1.3264 | 14.7619 | 16.0883 |
+| IPP MCTF | 1.6298 | 15.7307 | 17.3605 |
 
 Curvas RD (IPP con `-G 8 -M 16 -S 8`, QSS adaptativo y MV a 1/2 píxel):
 
@@ -166,13 +172,14 @@ Notas:
 - El block-RDO obtiene el mejor `J` (12.41), pero a tasa alta (3.43 bpp): elige
   ~360-380 bloques P y 14-34 I por frame. Usa zlib por bloque/frame; sustituirlo
   por codificación aritmética debería bajar la tasa.
-- El esquema IBP funciona y mantiene el bucle cerrado, pero en `mobile` no
-  mejora al IP con el mismo GOP: las B necesitan dos campos de MVs y el P
-  ancla queda lejos. IBP `-G 3` da 1.5208/14.6616 (más I-frames); IBP `-G 4`
-  queda en 1.3009/14.9904 frente a 1.3396/14.6842 del IP.
-- Pendiente: MCTF (filtrado temporal con compensación de movimiento). El resto
-  del To-Do (GOP, ME/MC, subpíxel, frame-level, bucle cerrado, skip, RDO de
-  QSS, RDO por bloque e IBP) está implementado.
+- El esquema MCTF está implementado y mantiene el bucle cerrado; en `mobile`
+  da 1.6298/15.7307, peor que el IP simple, porque el lifting introduce
+  blur/movimiento en el low-pass y las MVs bidireccionales cuestan bits. Aun
+  así, sirve para demostrar el punto 4: el encoder usa el `H` cuantizado para
+  actualizar el low-pass, las mismas referencias que el decoder.
+- El bloque To-Do de la sesión 5 queda cubierto: GOP/ME/MC, subpíxel,
+  frame-level, bucle cerrado, modos I/P/B con bits reales (block RDO), skip,
+  RDO de QSS, IBP y MCTF.
   La tarea 4 de perceptual (QSS según la entropía local del movimiento) ya está
   implementada sobre este `IPP.py` (ver informe de la sesión 7).
 
@@ -191,10 +198,10 @@ Los 5 puntos de la página se refieren a `IPP_DCT`/`MCTF`:
 Estado: el To-Do original apunta a `IPP_DCT`/`MCTF`, ya retirados del
 repositorio. Siguiendo `TODO.md` se ha implementado `IPP.py` con GOP, ME/MC,
 subpíxel, bucle cerrado, residuo con signo, skip, RDO de QSS, block RDO
-(I/P/skip con bits reales) e IBP. Se cumplen las validaciones básicas
-(G=1 == III, secuencia estática y curvas RD mejores que III). Queda pendiente
-MCTF como tal (punto 4): un filtrado temporal con compensación de movimiento,
-no solo una predicción entre frames.
+(I/P/skip con bits reales), IBP y MCTF. Se cumplen las validaciones básicas
+(G=1 == III, secuencia estática y curvas RD mejores que III) y el punto 4
+(referencias cuantizadas en el encoder y el decoder) queda cubierto por el
+MCTF drift-free.
 
 ## Comandos usados
 

@@ -56,6 +56,7 @@ parser.parser_encode.add_argument("-S", "--search_range", type=parser.int_or_str
 parser.parser_encode.add_argument("--mv_precision", type=int, choices=(1, 2), help="MV precision: 1 = integer, 2 = half-pixel (default: 2)", default=2)
 parser.parser_encode.add_argument("--skip_threshold", type=float, help="Skip a P block if the mean absolute prediction error is <= this value (default: 0.0)", default=0.0)
 parser.parser_encode.add_argument("--rdo_qss", action="store_true", help="Choose the QSS of each P-frame minimizing J = R + D with the actual code-stream size (default: disabled)", default=False)
+parser.parser_encode.add_argument("--no_qss_adapt", action="store_true", help="Disable the motion-adaptive QSS and use the base QSS for every P-frame (default: disabled)", default=False)
 parser.parser_encode.add_argument("--block_rdo", action="store_true", help="Code P-frames block by block (I/P/skip) with independent entropy coding and actual bits (default: disabled)", default=False)
 parser.parser_encode.add_argument("--ibp", action="store_true", help="Use an IBP... GOP structure with bidirectional B-frames (default: disabled)", default=False)
 parser.parser_encode.add_argument("--mctf", action="store_true", help="Use motion-compensated temporal filtering (MCTF) with Haar lifting (default: disabled)", default=False)
@@ -140,7 +141,8 @@ class CoDec(EVC.CoDec):
         if sum((self.block_rdo, self.ibp, self.mctf)) > 1:
             raise IPP_Error("--block_rdo, --ibp and --mctf are mutually exclusive")
         self.base_QSS = max(1, int(round(float(getattr(args, "QSS", 32)))))
-        self.adapt_qss = getattr(args, "quantizer", "deadzone") == "deadzone"
+        self.adapt_qss = (getattr(args, "quantizer", "deadzone") == "deadzone"
+                          and not getattr(args, "no_qss_adapt", False))
         self.rdo_qss = self.rdo_qss and self.adapt_qss
         self.zigzag = _zigzag_order(self.block_size)
         if self.GOP_size < 1:

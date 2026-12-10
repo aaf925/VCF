@@ -19,14 +19,17 @@ import color_transform_functions # from_RGB() and to_RGB() depend on -t
 default_levels = 5
 default_DWT = "db5"
 default_CT = "YCoCg"
+default_hh_qss_scale = 1.0
 
 parser.parser_encode.add_argument("-l", "--levels", type=parser.int_or_str, help=f"Number of decomposition levels (default: {default_levels})", default=default_levels)
 parser.parser_encode.add_argument("-w", "--wavelet", type=parser.int_or_str, help=f"Wavelet name (default: \"{default_DWT}\")", default=default_DWT)
 parser.parser_encode.add_argument("-t", "--color_transform", type=parser.int_or_str, help=f"Color transform (default: \"{default_CT}\")", default=default_CT)
+parser.parser_encode.add_argument("--hh_qss_scale", type=float, help=f"Scale factor for the QSS of the HH subbands (default: {default_hh_qss_scale})", default=default_hh_qss_scale)
 
 parser.parser_decode.add_argument("-l", "--levels", type=parser.int_or_str, help=f"Number of decomposition levels (default: {default_levels})", default=default_levels)
 parser.parser_decode.add_argument("-w", "--wavelet", type=parser.int_or_str, help=f"Wavelet name (default: \"{default_DWT}\")", default=default_DWT)
 parser.parser_decode.add_argument("-t", "--color_transform", type=parser.int_or_str, help=f"Color transform (default: \"{default_CT}\")", default=default_CT)
+parser.parser_decode.add_argument("--hh_qss_scale", type=float, help=f"Scale factor for the QSS of the HH subbands (default: {default_hh_qss_scale})", default=default_hh_qss_scale)
 
 args = parser.parser.parse_known_args()[0]
 CT = importlib.import_module(args.color_transform)
@@ -40,6 +43,10 @@ class CoDec(CT.CoDec):
         super().__init__(args)
         self.levels = args.levels
         logging.info(f"levels = {self.levels}")
+        self.hh_qss_scale = float(getattr(args, "hh_qss_scale", 1.0))
+        if self.hh_qss_scale <= 0:
+            raise ValueError("hh_qss_scale must be > 0")
+        logging.info(f"hh_qss_scale = {self.hh_qss_scale}")
         #if self.encoding:
         self.wavelet = pywt.Wavelet(args.wavelet)
         #    with open(f"{args.output}_wavelet_name.txt", "w") as f:
@@ -127,6 +134,8 @@ class CoDec(CT.CoDec):
             for subband in spatial_resolution:
                 subband_name = subband_names[subband_index]
                 fn_subband = f"{fn}_{subband_name}_{resolution_index}"
+                if subband_name == "HH" and self.hh_qss_scale != 1.0:
+                    subband = np.round(subband / self.hh_qss_scale).astype(np.int16)
                 subband_k = super().quantize_fn(subband, fn_subband)
                 #subband_k += 128
                 spatial_resolution_k.append(subband_k)
@@ -154,6 +163,8 @@ class CoDec(CT.CoDec):
                 #subband_k -= 128
                 fn_subband = f"{fn}_{subband_name}_{resolution_index}"
                 subband_y = super().dequantize_fn(subband_k, fn_subband)
+                if subband_name == "HH" and self.hh_qss_scale != 1.0:
+                    subband_y = np.round(subband_y * self.hh_qss_scale).astype(np.int16)
                 spatial_resolution_y.append(subband_y)
                 subband_index += 1
             decom_y.append(tuple(spatial_resolution_y))

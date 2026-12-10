@@ -7,6 +7,10 @@ Documentación de las sesiones del curso sobre VCF. Cada informe recoge:
 - Resultados medidos (bits/píxel, RMSE, tiempos).
 - Observaciones e incidencias.
 
+> **Informe general con capturas y comparaciones**:
+> [INFORME_GENERAL.md](INFORME_GENERAL.md). Explica el proyecto, qué ejecutar,
+> qué debe salir y las comparaciones con figuras.
+>
 > **Notebook del proyecto (todo incluido)**:
 > [../notebooks/Proyecto_SM.ipynb](../notebooks/Proyecto_SM.ipynb). Ejecutado de
 > principio a fin con 0 errores.

@@ -19,6 +19,13 @@ Documentación de las sesiones del curso sobre VCF. Cada informe recoge:
 > [../notebooks/Mejoras_Propuestas.ipynb](../notebooks/Mejoras_Propuestas.ipynb).
 > Cada mejora del To-Do con antes/después y validación, ejecutado con 0 errores.
 >
+> **Guía PDF de ejecución y salidas esperadas**:
+> [Guia_Salidas_Esperadas.pdf](Guia_Salidas_Esperadas.pdf). Para compañeros:
+> qué ejecutar, qué debe salir y capturas.
+>
+> **Instrucciones para compartir**:
+> [../notebooks/README.md](../notebooks/README.md).
+>
 > **Guía de conjunto**: [GUIA_PRACTICAS.md](GUIA_PRACTICAS.md) explica cada
 > práctica, qué se pide, qué se implementó y cómo reproducirla.
 >

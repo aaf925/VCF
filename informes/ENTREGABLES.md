@@ -129,6 +129,8 @@ python 2D-DWT.py encode --hh_qss_scale 2
 
 - Informes por sesión: `00_entorno.md` … `08_standards.md`.
 - Guía de conjunto: `GUIA_PRACTICAS.md`.
+- Explicación para la defensa: `EXPLICACION_PARA_DEFENSA.md` y
+  `Explicacion_Proyecto_Defensa.pdf`.
 - Ejecución de notebooks: `EJECUCION_NOTEBOOKS.md` (28/28, 0 errores).
 - Este checklist: `ENTREGABLES.md`.
 - Índice: `README.md`.

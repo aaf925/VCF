@@ -23,6 +23,12 @@ Documentación de las sesiones del curso sobre VCF. Cada informe recoge:
 > [Guia_Salidas_Esperadas.pdf](Guia_Salidas_Esperadas.pdf). Para compañeros:
 > qué ejecutar, qué debe salir y capturas.
 >
+> **Explicación para la defensa (Markdown y PDF)**:
+> [EXPLICACION_PARA_DEFENSA.md](EXPLICACION_PARA_DEFENSA.md) y
+> [Explicacion_Proyecto_Defensa.pdf](Explicacion_Proyecto_Defensa.pdf).
+> Conceptos, esquemas, guion, preguntas probables y glosario para enseñar y
+> defender el proyecto ante el profesor.
+>
 > **Instrucciones para compartir**:
 > [../notebooks/README.md](../notebooks/README.md).
 >
